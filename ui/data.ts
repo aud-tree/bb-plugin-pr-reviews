@@ -1,0 +1,142 @@
+import {
+  experimental_useRpcMutation as useRpcMutation,
+  experimental_useRpcQuery as useRpcQuery,
+} from "@get-bb/plugin-sdk/app";
+import { rpcContract, type Review } from "../rpc-contract.js";
+
+export const PANEL_ID = "reviews";
+export const PANEL_PATH = "reviews";
+/** The page's sub-path for the watcher status and settings; the bare page opens the first review. */
+export const SETTINGS_SUBPATH = "settings";
+
+/** The review a page sub-path names, or null for the bare page and the settings page. */
+export function threadIdFromSubPath(subPath: string): string | null {
+  const first = subPath.split("/")[0];
+  if (!first || first === SETTINGS_SUBPATH) return null;
+  return decodeURIComponent(first);
+}
+
+export function useReviews() {
+  return useRpcQuery({ contract: rpcContract, method: "reviews_list", input: null });
+}
+
+export function useReview(threadId: string) {
+  return useRpcQuery({ contract: rpcContract, method: "review_get", input: { threadId } });
+}
+
+export function useStatus() {
+  return useRpcQuery({ contract: rpcContract, method: "status_get", input: null });
+}
+
+export function useConfig() {
+  return useRpcQuery({ contract: rpcContract, method: "config_get", input: null });
+}
+
+export function useFiles(threadId: string) {
+  return useRpcQuery({ contract: rpcContract, method: "review_files", input: { threadId } });
+}
+
+export function useMutation<Method extends keyof typeof rpcContract & string>(method: Method) {
+  return useRpcMutation({ contract: rpcContract, method });
+}
+
+export type Phase =
+  | "preparing"
+  | "reviewing"
+  | "updating"
+  | "ready"
+  | "no-draft"
+  | "posted"
+  | "done"
+  | "failed"
+  | "archived";
+
+export const PHASE_LABELS: Record<Phase, string> = {
+  preparing: "Preparing worktree",
+  reviewing: "Reviewing",
+  updating: "Updating draft",
+  ready: "Ready to post",
+  "no-draft": "No draft recorded",
+  posted: "Posted",
+  done: "Nothing left to post",
+  failed: "Thread failed",
+  archived: "Archived",
+};
+
+/** Whether any part of the draft still waits for the user or for posting. */
+export function hasPending(review: Review): boolean {
+  const draft = review.draft;
+  if (draft === null) return false;
+  const open = (status: string) => status === "proposed" || status === "approved";
+  return (draft.summary !== null && open(draft.summary.status)) || draft.comments.some((comment) => open(comment.status));
+}
+
+export function reviewPhase(review: Review): Phase {
+  switch (review.threadState) {
+    case "archived":
+    case "deleted":
+      return "archived";
+    case "preparing":
+      return "preparing";
+    case "working":
+      return review.draft === null ? "reviewing" : "updating";
+    case "error":
+      return hasPending(review) ? "ready" : "failed";
+    default:
+      if (hasPending(review)) return "ready";
+      if (review.posts.length > 0) return "posted";
+      return review.draft === null ? "no-draft" : "done";
+  }
+}
+
+const GROUPS: { title: string; phases: Phase[] }[] = [
+  { title: "Ready to post", phases: ["ready", "no-draft"] },
+  { title: "In progress", phases: ["preparing", "reviewing", "updating"] },
+  { title: "Done", phases: ["posted", "done", "failed"] },
+  { title: "Archived", phases: ["archived"] },
+];
+
+/** The sidebar's groups, in its order, leaving out empty ones. */
+export function groupReviews(reviews: readonly Review[], includeArchived: boolean) {
+  return GROUPS.filter((group) => includeArchived || !group.phases.includes("archived"))
+    .map((group) => ({
+      title: group.title,
+      reviews: reviews.filter((review) => group.phases.includes(reviewPhase(review))),
+    }))
+    .filter((group) => group.reviews.length > 0);
+}
+
+/** The review the sidebar lists first, leaving out archived ones. */
+export function firstListedReview(reviews: readonly Review[]): Review | null {
+  return groupReviews(reviews, false)[0]?.reviews[0] ?? null;
+}
+
+export function phaseTone(phase: Phase): "active" | "attention" | "muted" | "danger" {
+  switch (phase) {
+    case "ready":
+    case "no-draft":
+      return "attention";
+    case "preparing":
+    case "reviewing":
+    case "updating":
+      return "active";
+    case "failed":
+      return "danger";
+    default:
+      return "muted";
+  }
+}
+
+export function errorText(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
+
+export function relativeTime(at: number, now = Date.now()): string {
+  const seconds = Math.round((now - at) / 1000);
+  if (seconds < 45) return "just now";
+  const minutes = Math.round(seconds / 60);
+  if (minutes < 60) return `${minutes} min ago`;
+  const hours = Math.round(minutes / 60);
+  if (hours < 24) return `${hours} h ago`;
+  return new Date(at).toLocaleDateString();
+}

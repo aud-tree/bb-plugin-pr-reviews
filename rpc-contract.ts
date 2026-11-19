@@ -1,0 +1,152 @@
+// The app ↔ server RPC contract. Reads declare tags; the server invalidates
+// them wherever the data changes, so open pages refresh on their own.
+import { defineRpcContract } from "@get-bb/plugin-sdk";
+import { z } from "zod";
+import {
+  configSchema,
+  draftSchema,
+  ITEM_STATUSES,
+  prFileSchema,
+  REVIEW_EVENTS,
+} from "./shared.js";
+
+export const TAGS = {
+  config: "config",
+  status: "status",
+  reviews: "reviews",
+  review: (threadId: string) => `review:${threadId}`,
+  files: (threadId: string) => `files:${threadId}`,
+} as const;
+
+export const reviewPostSchema = z.object({
+  at: z.number(),
+  url: z.string(),
+  event: z.enum(REVIEW_EVENTS),
+  commentCount: z.number(),
+  summaryIncluded: z.boolean(),
+});
+
+/** Where the review's thread stands, from bb's thread record. */
+export const THREAD_STATES = [
+  "preparing",
+  "working",
+  "idle",
+  "error",
+  "archived",
+  "deleted",
+] as const;
+export type ThreadState = (typeof THREAD_STATES)[number];
+
+export const reviewSchema = z.object({
+  threadId: z.string(),
+  prKey: z.string(),
+  repo: z.string(),
+  number: z.number(),
+  title: z.string(),
+  author: z.string(),
+  url: z.string(),
+  projectId: z.string(),
+  headSha: z.string().nullable(),
+  createdAt: z.number(),
+  updatedAt: z.number(),
+  draft: draftSchema.nullable(),
+  event: z.enum(REVIEW_EVENTS),
+  posts: z.array(reviewPostSchema),
+  threadState: z.enum(THREAD_STATES),
+});
+export type Review = z.infer<typeof reviewSchema>;
+
+export const pollReportSchema = z.object({
+  at: z.number(),
+  dryRun: z.boolean(),
+  outcome: z.enum(["ok", "error", "quiet", "disabled"]),
+  lines: z.array(z.string()),
+  started: z.array(z.string()),
+});
+export type PollReport = z.infer<typeof pollReportSchema>;
+
+export const statusSchema = z.object({
+  enabled: z.boolean(),
+  quietReason: z.string().nullable(),
+  /** When the schedule next checks; null while the watcher is off. */
+  nextPollAt: z.number().nullable(),
+  lastPoll: pollReportSchema.nullable(),
+  polling: z.boolean(),
+});
+export type WatcherStatus = z.infer<typeof statusSchema>;
+
+const threadIdInput = z.object({ threadId: z.string().min(1) }).strict();
+const ok = z.object({ ok: z.literal(true) });
+
+export const rpcContract = defineRpcContract({
+  config_get: {
+    input: z.null(),
+    output: configSchema,
+    tags: () => [TAGS.config],
+  },
+  config_save: {
+    input: configSchema,
+    output: configSchema,
+  },
+  status_get: {
+    input: z.null(),
+    output: statusSchema,
+    tags: () => [TAGS.status],
+  },
+  poll_run: {
+    input: z.object({ dryRun: z.boolean() }).strict(),
+    output: pollReportSchema,
+  },
+  reviews_list: {
+    input: z.null(),
+    output: z.object({ reviews: z.array(reviewSchema) }),
+    tags: () => [TAGS.reviews],
+  },
+  review_get: {
+    input: threadIdInput,
+    output: z.object({ review: reviewSchema.nullable() }),
+    tags: (input) => [TAGS.reviews, TAGS.review(input.threadId)],
+  },
+  review_update_item: {
+    input: z
+      .object({
+        threadId: z.string().min(1),
+        /** "summary" or a comment id. */
+        itemId: z.string().min(1),
+        status: z.enum(ITEM_STATUSES).optional(),
+        body: z.string().optional(),
+      })
+      .strict(),
+    output: ok,
+  },
+  review_set_event: {
+    input: z.object({ threadId: z.string().min(1), event: z.enum(REVIEW_EVENTS) }).strict(),
+    output: ok,
+  },
+  review_post: {
+    input: threadIdInput,
+    output: z.object({ url: z.string() }),
+  },
+  review_request_draft: {
+    input: threadIdInput,
+    output: ok,
+  },
+  /** Archives the review's thread; bb removes its worktree after a grace period of about five minutes. */
+  review_archive: {
+    input: threadIdInput,
+    output: ok,
+  },
+  review_unarchive: {
+    input: threadIdInput,
+    output: ok,
+  },
+  review_files: {
+    input: threadIdInput,
+    output: z.object({
+      headSha: z.string(),
+      reviewedSha: z.string().nullable(),
+      files: z.array(prFileSchema),
+    }),
+    tags: (input) => [TAGS.files(input.threadId)],
+  },
+});

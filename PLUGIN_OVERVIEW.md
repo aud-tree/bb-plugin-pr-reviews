@@ -1,0 +1,29 @@
+Review the pull requests that ask for your review without leaving bb.
+
+## What you get
+
+- Every 10 minutes, a check for open pull requests that request your review,
+  from the authors and repositories you pick, outside your quiet hours and
+  quiet days.
+- For each new request, a worktree at the PR's head (from a plain
+  `git worktree`, or your own worktree script) and a review thread in it,
+  filed under a **PR Reviews** thread section. Prompt, model and effort are
+  set globally or per repository.
+- A **PR Reviews** page listing each review's proposed body and inline
+  comments, with Approve, Edit and Remove on every part, a choice of Comment,
+  Approve or Request changes, and a button that posts what you approved.
+- The PR's diff in a panel beside the review, with each file's proposed
+  comments listed above it.
+- The same review in a side-panel tab inside the review thread, so when you
+  talk a comment through with the agent, its changes show up as you go.
+
+## How it works
+
+The review thread records its draft through three agent tools instead of
+posting anything itself; only the Post button posts. Archive a review from
+its page when you're done, with Undo for a few seconds after; once a PR is
+merged or closed, the next check archives its review for you. Either way,
+the worktree is removed about five minutes later.
+
+It needs `gh` signed in to GitHub and a bb project for each repository's
+checkout.

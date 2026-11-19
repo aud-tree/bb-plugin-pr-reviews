@@ -1,0 +1,49 @@
+# bb-plugin-pr-reviews
+
+A bb plugin that starts a review thread for each pull request that requests
+your review, then lets you approve, edit or remove each proposed comment beside
+the PR's diff and post the review. See `PLUGIN_OVERVIEW.md` for the user-facing
+description and `skills/pr-reviews/SKILL.md` for the CLI.
+
+## Layout
+
+- `server.ts`: the poller (a 10-minute `bb.background.schedule`), the
+  `pr-review-worktree` environment provider that builds and removes each
+  review's worktree, the `pr_review_*` agent tools, RPC for the app, and the
+  `bb pr-reviews` CLI.
+- `host.ts` / `host-contract.ts`: runs `gh`, `git` and the worktree script on
+  the machine that holds the checkouts.
+- `rpc-contract.ts`: the app ↔ server contract. Reads declare tags, and the
+  server invalidates them where data changes, so open pages refresh by
+  themselves.
+- `shared.ts`: config and draft schemas plus the pure logic (quiet hours, how
+  an agent's change merges into the user's decisions, the GitHub payload,
+  anchor checks). Tested in `shared.test.ts`.
+- `app.tsx` and `ui/`: the PR Reviews page and its sidebar, the diff tab, the
+  thread side-panel tabs, and the settings form.
+
+## Develop
+
+```
+npm install
+npm run typecheck
+npm test
+bb plugin build
+bb plugin install .        # once; then `bb plugin dev` rebuilds and reloads on save
+```
+
+## Behavior
+
+- A PR is skipped while it has an unarchived review thread. Archiving the
+  thread (the review page's Archive button, or bb's thread menu) retires its
+  environment: bb calls the provider's `remove` after a five-minute grace,
+  which force-removes the worktree (through the worktree script when one was
+  used, falling back to `git worktree remove --force` if the script fails). A
+  PR still requesting review gets a new thread on the next check.
+- Each check archives the idle review threads whose PR was merged or closed,
+  in quiet hours too; a thread mid-turn waits for a later check.
+- An agent change to an item resets it to "proposed" only when the agent's
+  text or anchor changed; resending the same text keeps the user's approval or
+  edit.
+- Posting sends only approved items, anchored to the commit the review ran at,
+  and prepends the configured comment prefix to any body that lacks it.

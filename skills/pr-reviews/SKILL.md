@@ -1,0 +1,30 @@
+---
+name: pr-reviews
+description: Check the PR Reviews watcher, run a check for review requests now, list review threads, or read and change its configuration with `bb pr-reviews`. In a PR review thread, record the proposed review with the pr_review_* tools.
+---
+
+# PR Reviews
+
+The PR Reviews plugin checks GitHub every 10 minutes for open pull requests that request the user's review. For each one without a live review thread, it creates a worktree at the PR's head and starts a review thread in it, filed under the "PR Reviews" section. The user reads the proposed review on the PR Reviews page or in the thread's "PR review" side-panel tab, approves, edits or removes each part, and posts it from there.
+
+## Commands
+
+- `bb pr-reviews status [--json]`: whether the watcher is on, whether quiet hours apply now, and the last check.
+- `bb pr-reviews poll [--dry-run] [--json]`: check now. `--dry-run` prints what would start and starts nothing; it also runs while the watcher is off or quiet.
+- `bb pr-reviews list [--json]`: review threads, their state, and how much of each draft is approved.
+- `bb pr-reviews config show`: the configuration as JSON.
+- `bb pr-reviews config set --value '<json>'`: merge top-level keys into the configuration, e.g. `--value '{"enabled":true}'`. Ask the user before turning the watcher on or changing who or what it reviews.
+
+Configuration keys: `enabled`, `authors` (GitHub logins; empty means anyone), `repos` (entries of `{repo, projectId, worktreeScript, prompt, execution}`, overrides null to inherit; empty list means any repository), `includeTeamRequests`, `quietHours` (`{enabled, start, end}` as HH:MM, an end before the start spans midnight), `quietDays` (0 = Sunday), `worktreeScript` ("" for a plain `git worktree`), `prompt` (with `{number}`, `{repo}`, `{url}`), `execution` (`{providerId, model, reasoningLevel}`), `permissionMode`, `commentPrefix`.
+
+## Behavior worth knowing
+
+- A PR is skipped while it has an unarchived review thread. Archiving the thread (the Archive button on its review, or bb's thread menu) removes its worktree about five minutes later, and a PR that still requests review then gets a new thread on the next check.
+- Each check, while the watcher is on and including quiet hours, archives the idle review threads whose PR was merged or closed. A thread mid-turn waits for a later check.
+- Each repository needs a bb project for its checkout, matched by the project's git remote unless the repository's entry names one.
+- A worktree script is called as `<script> new review-<n> --detach <ref>` from the checkout, must create `<checkout>-review-<n>` beside it, and is called as `<script> remove <path> --force` on cleanup.
+- A PR whose start failed is retried an hour later.
+
+## In a review thread
+
+Review threads get three tools: `pr_review_save_draft` (the whole review), `pr_review_update_draft` (part of it) and `pr_review_get_draft` (what the user sees, with their approvals, edits and removals). Never post a review or comment to GitHub yourself; the user posts from the panel.
