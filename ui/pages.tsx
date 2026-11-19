@@ -68,7 +68,7 @@ export function ReviewsSidebar({ subPath }: { subPath: string }) {
           )}
         >
           <Icon name="Settings2" className="size-4 text-muted-foreground" />
-          Watcher and settings
+          Settings
         </button>
         {error !== null && data === undefined ? (
           <p className="px-2 py-2 text-xs text-destructive">{error.message}</p>
