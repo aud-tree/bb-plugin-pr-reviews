@@ -7,6 +7,7 @@ import { cn } from "@/lib/utils";
 import type { PollReport } from "../rpc-contract.js";
 import {
   errorText,
+  firstListedReview,
   groupReviews,
   PANEL_PATH,
   relativeTime,
@@ -25,9 +26,35 @@ export function ReviewsSidebar({ subPath }: { subPath: string }) {
   const { data, error } = useReviews();
   const navigate = useBbNavigate();
   const [showArchived, setShowArchived] = useState(false);
+  const [confirmingDelete, setConfirmingDelete] = useState(false);
+  const deleteArchived = useMutation("reviews_delete_archived");
   const selected = threadIdFromSubPath(subPath);
   const reviews = data?.reviews ?? [];
   const archivedCount = reviews.filter((review) => reviewPhase(review) === "archived").length;
+
+  const deleteAllArchived = async () => {
+    // From the list as it was: once the deletion lands, the selected review may no longer be in it.
+    const selectedWasArchived = reviews.some(
+      (review) => review.threadId === selected && reviewPhase(review) === "archived",
+    );
+    let result: { deleted: number; errors: string[] };
+    try {
+      result = await deleteArchived.mutate(null);
+    } catch (cause) {
+      toast.error(`Could not delete the archived reviews: ${errorText(cause)}`);
+      return;
+    } finally {
+      setConfirmingDelete(false);
+    }
+    if (result.deleted > 0) toast.success(`Deleted ${result.deleted} archived review${result.deleted === 1 ? "" : "s"}`);
+    if (result.errors.length > 0) toast.error(result.errors.join("\n"));
+    if (selectedWasArchived) {
+      navigate.toPluginPanel(PANEL_PATH, {
+        subPath: firstListedReview(reviews)?.threadId ?? SETTINGS_SUBPATH,
+        replace: true,
+      });
+    }
+  };
 
   return (
     <nav className="flex h-full min-h-0 flex-col text-sm" aria-label="PR reviews">
@@ -77,13 +104,49 @@ export function ReviewsSidebar({ subPath }: { subPath: string }) {
       </div>
       {archivedCount > 0 ? (
         <div className="shrink-0 border-t border-border px-2 py-1.5">
-          <button
-            type="button"
-            className="w-full px-2 py-1 text-left text-xs text-muted-foreground hover:text-foreground"
-            onClick={() => setShowArchived(!showArchived)}
-          >
-            {showArchived ? "Hide" : "Show"} {archivedCount} archived
-          </button>
+          {confirmingDelete ? (
+            <div className="flex items-center gap-2 px-2 py-1 text-xs">
+              <span className="min-w-0 flex-1 text-muted-foreground">
+                Permanently delete {archivedCount} archived review{archivedCount === 1 ? "" : "s"} and their threads?
+              </span>
+              <button
+                type="button"
+                className="text-muted-foreground hover:text-foreground"
+                disabled={deleteArchived.isPending}
+                onClick={() => setConfirmingDelete(false)}
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                className="font-medium text-destructive hover:underline"
+                disabled={deleteArchived.isPending}
+                onClick={() => void deleteAllArchived()}
+              >
+                {deleteArchived.isPending ? "Deleting…" : "Delete"}
+              </button>
+            </div>
+          ) : (
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                className="min-w-0 flex-1 px-2 py-1 text-left text-xs text-muted-foreground hover:text-foreground"
+                onClick={() => setShowArchived(!showArchived)}
+              >
+                {showArchived ? "Hide" : "Show"} {archivedCount} archived
+              </button>
+              {/* Offered only while the archived reviews are listed, so the user sees what goes. */}
+              {showArchived ? (
+                <button
+                  type="button"
+                  className="px-2 py-1 text-xs text-muted-foreground hover:text-destructive"
+                  onClick={() => setConfirmingDelete(true)}
+                >
+                  Delete all
+                </button>
+              ) : null}
+            </div>
+          )}
         </div>
       ) : null}
     </nav>

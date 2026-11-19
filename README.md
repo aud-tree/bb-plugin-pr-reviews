@@ -19,6 +19,8 @@ description and `skills/pr-reviews/SKILL.md` for the CLI.
 - `shared.ts`: config and draft schemas plus the pure logic (quiet hours, how
   an agent's change merges into the user's decisions, the GitHub payload,
   anchor checks). Tested in `shared.test.ts`.
+- `server.test.ts`: runs `server.ts` in the SDK's fake plugin host.
+  `test/resolve-ts.mjs` lets node load the sources' `.js` imports as `.ts`.
 - `app.tsx` and `ui/`: the PR Reviews page and its sidebar, the diff tab, the
   thread side-panel tabs, and the settings form.
 
@@ -42,6 +44,10 @@ bb plugin install .        # once; then `bb plugin dev` rebuilds and reloads on 
   PR still requesting review gets a new thread on the next check.
 - Each check archives the idle review threads whose PR was merged or closed,
   in quiet hours too; a thread mid-turn waits for a later check.
+- Deleting a review permanently deletes its thread, which removes the worktree
+  at once instead of after the grace. Only an archived review can be deleted,
+  and a thread with child threads is refused rather than taking them with it.
+  A review whose thread bb already deleted is just forgotten.
 - An agent change to an item resets it to "proposed" only when the agent's
   text or anchor changed; resending the same text keeps the user's approval or
   edit.

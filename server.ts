@@ -327,6 +327,47 @@ export default async function plugin(bb: BbPluginApi) {
     });
   }
 
+  function isRetired(state: ThreadState): boolean {
+    return state === "archived" || state === "deleted";
+  }
+
+  /**
+   * Permanently deletes a retired review's thread and forgets the review. Deleting
+   * the thread removes its worktree at once instead of after the grace period.
+   * Children are not confirmed, so a thread with children is refused rather than
+   * taking threads the user didn't pick with it.
+   */
+  async function deleteRetiredReview(threadId: string, state: ThreadState): Promise<void> {
+    if (state === "archived") await bb.sdk.threads.delete({ threadId, childThreadsConfirmed: false });
+    deleteReviewRow.run(threadId);
+    await bb.storage.kv.delete(`head:${threadId}`);
+    bb.rpc.experimental_invalidate([TAGS.reviews, TAGS.review(threadId)]);
+  }
+
+  /** Deletes the review if it is archived, so a live review never loses its thread; returns why not otherwise. */
+  async function deleteReview(threadId: string): Promise<string | null> {
+    const state = await threadState(threadId);
+    if (!isRetired(state)) return "Only an archived review can be deleted; archive it first.";
+    await deleteRetiredReview(threadId, state);
+    return null;
+  }
+
+  async function deleteArchivedReviews(): Promise<{ deleted: StoredReview[]; errors: string[] }> {
+    const deleted: StoredReview[] = [];
+    const errors: string[] = [];
+    for (const review of allReviews()) {
+      const state = await threadState(review.threadId);
+      if (!isRetired(state)) continue;
+      try {
+        await deleteRetiredReview(review.threadId, state);
+        deleted.push(review);
+      } catch (error) {
+        errors.push(`Could not delete the review of ${review.repo}#${review.number}: ${errorMessage(error)}`);
+      }
+    }
+    return { deleted, errors };
+  }
+
   /** Archives the idle review threads whose pull request was merged or closed. */
   async function sweepClosedPrs(hostId: string, dryRun: boolean, lines: string[]): Promise<void> {
     const open = allReviews().filter((review) => !review.archived);
@@ -942,6 +983,16 @@ export default async function plugin(bb: BbPluginApi) {
       });
       return { ok: true as const };
     },
+    review_delete: async ({ threadId }) => {
+      requireReview(threadId);
+      const refusal = await deleteReview(threadId);
+      if (refusal !== null) throw new experimental_PluginRpcRefusal({ code: "conflict", message: refusal });
+      return { ok: true as const };
+    },
+    reviews_delete_archived: async () => {
+      const { deleted, errors } = await deleteArchivedReviews();
+      return { deleted: deleted.length, errors };
+    },
     review_files: async ({ threadId }) => {
       const review = requireReview(threadId);
       const { headSha, files } = await prFiles(review, true);
@@ -1006,6 +1057,44 @@ export default async function plugin(bb: BbPluginApi) {
               return `${review.repo}#${review.number}  ${review.threadState}  ${counts}  ${review.threadId}  ${review.title}`;
             });
             return { exitCode: 0, stdout: `${lines.join("\n")}\n` };
+          },
+        }),
+        delete: cliCommand({
+          summary: "Permanently delete an archived review and its thread (--archived: every archived review)",
+          positionals: [{ name: "threadId", description: "The review's thread id, from `bb pr-reviews list`" }],
+          options: {
+            archived: { type: "boolean", description: "Delete every archived review" },
+            json: { type: "boolean", description: "Print JSON" },
+          },
+          async run({ positionals, options }) {
+            const { threadId } = positionals;
+            if ((threadId === undefined) === (options.archived !== true)) {
+              throw new PluginCliError("Pass either a review's thread id or --archived", { code: "invalid_arguments" });
+            }
+            if (threadId !== undefined) {
+              const review = getReview(threadId);
+              if (review === null) throw new PluginCliError(`No review for thread ${threadId}`, { code: "not_found" });
+              const refusal = await deleteReview(threadId);
+              if (refusal !== null) throw new PluginCliError(refusal, { code: "not_archived" });
+              const deleted = [{ threadId, repo: review.repo, number: review.number }];
+              if (options.json) return { exitCode: 0, stdout: `${JSON.stringify({ deleted, errors: [] }, null, 2)}\n` };
+              return { exitCode: 0, stdout: `Deleted the review of ${review.repo}#${review.number} (${threadId}).\n` };
+            }
+            const result = await deleteArchivedReviews();
+            const exitCode = result.errors.length > 0 ? 1 : 0;
+            const deleted = result.deleted.map((review) => ({
+              threadId: review.threadId,
+              repo: review.repo,
+              number: review.number,
+            }));
+            if (options.json) {
+              return { exitCode, stdout: `${JSON.stringify({ deleted, errors: result.errors }, null, 2)}\n` };
+            }
+            const lines = [
+              ...deleted.map((review) => `Deleted the review of ${review.repo}#${review.number} (${review.threadId}).`),
+              ...result.errors,
+            ];
+            return { exitCode, stdout: `${lines.length === 0 ? "No archived reviews." : lines.join("\n")}\n` };
           },
         }),
         "config show": cliCommand({

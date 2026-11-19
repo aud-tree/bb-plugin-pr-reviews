@@ -1,6 +1,6 @@
 ---
 name: pr-reviews
-description: Check the PR Reviews watcher, run a check for review requests now, list review threads, or read and change its configuration with `bb pr-reviews`. In a PR review thread, record the proposed review with the pr_review_* tools.
+description: Check the PR Reviews watcher, run a check for review requests now, list or delete review threads, or read and change its configuration with `bb pr-reviews`. In a PR review thread, record the proposed review with the pr_review_* tools.
 ---
 
 # PR Reviews
@@ -12,6 +12,7 @@ The PR Reviews plugin checks GitHub every 10 minutes for open pull requests that
 - `bb pr-reviews status [--json]`: whether the watcher is on, whether quiet hours apply now, and the last check.
 - `bb pr-reviews poll [--dry-run] [--json]`: check now. `--dry-run` prints what would start and starts nothing; it also runs while the watcher is off or quiet.
 - `bb pr-reviews list [--json]`: review threads, their state, and how much of each draft is approved.
+- `bb pr-reviews delete <threadId> [--json]` / `bb pr-reviews delete --archived [--json]`: permanently delete one archived review, or every archived one, with its thread; the conversation can't be recovered. A review that isn't archived is refused. Ask the user before deleting.
 - `bb pr-reviews config show`: the configuration as JSON.
 - `bb pr-reviews config set --value '<json>'`: merge top-level keys into the configuration, e.g. `--value '{"enabled":true}'`. Ask the user before turning the watcher on or changing who or what it reviews.
 

@@ -140,6 +140,15 @@ export const rpcContract = defineRpcContract({
     input: threadIdInput,
     output: ok,
   },
+  /** Permanently deletes an archived review's thread, or forgets a review whose thread is already gone. */
+  review_delete: {
+    input: threadIdInput,
+    output: ok,
+  },
+  reviews_delete_archived: {
+    input: z.null(),
+    output: z.object({ deleted: z.number(), errors: z.array(z.string()) }),
+  },
   review_files: {
     input: threadIdInput,
     output: z.object({

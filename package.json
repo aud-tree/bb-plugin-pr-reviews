@@ -10,7 +10,7 @@
   "private": true,
   "scripts": {
     "typecheck": "tsc --noEmit",
-    "test": "node --experimental-strip-types --test shared.test.ts"
+    "test": "node --experimental-strip-types --import ./test/resolve-ts.mjs --test shared.test.ts server.test.ts"
   },
   "bb": {
     "name": "PR Reviews",

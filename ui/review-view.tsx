@@ -305,6 +305,75 @@ function Notice({ children, action }: { children: ReactNode; action?: ReactNode 
   );
 }
 
+function ArchivedNotice({ review, onDeleted }: { review: Review; onDeleted: () => void }) {
+  const unarchive = useMutation("review_unarchive");
+  const remove = useMutation("review_delete");
+  const [confirming, setConfirming] = useState(false);
+  const threadDeleted = review.threadState === "deleted";
+  const threadId = review.threadId;
+
+  const deleteReview = async () => {
+    try {
+      await remove.mutate({ threadId });
+    } catch (cause) {
+      setConfirming(false);
+      toast.error(`Could not delete the review: ${errorText(cause)}`);
+      return;
+    }
+    toast.success("Review deleted");
+    onDeleted();
+  };
+
+  if (confirming) {
+    return (
+      <Notice
+        action={
+          <div className="flex gap-2">
+            <Button variant="ghost" size="sm" disabled={remove.isPending} onClick={() => setConfirming(false)}>
+              Cancel
+            </Button>
+            <Button variant="destructive" size="sm" disabled={remove.isPending} onClick={() => void deleteReview()}>
+              <Icon name="Trash2" className="size-3.5" />
+              Delete permanently
+            </Button>
+          </div>
+        }
+      >
+        {threadDeleted
+          ? "Remove this review from PR Reviews?"
+          : "Delete this review and its thread? The conversation can't be recovered."}
+      </Notice>
+    );
+  }
+
+  return (
+    <Notice
+      action={
+        <div className="flex gap-2">
+          {threadDeleted ? null : (
+            <Button
+              variant="outline"
+              size="sm"
+              disabled={unarchive.isPending}
+              onClick={() =>
+                void unarchive.mutate({ threadId }).catch((cause: unknown) => toast.error(errorText(cause)))
+              }
+            >
+              Unarchive
+            </Button>
+          )}
+          <Button variant="outline" size="sm" disabled={unarchive.isPending} onClick={() => setConfirming(true)}>
+            <Icon name="Trash2" className="size-3.5" />
+            Delete
+          </Button>
+        </div>
+      }
+    >
+      {threadDeleted ? "This review's thread was deleted." : "This review's thread is archived."}
+    </Notice>
+  );
+}
+
 /**
  * One review's proposed body and comments. `variant` "page" is the PR Reviews
  * page; "panel" is the side panel beside the review thread itself.
@@ -322,11 +391,19 @@ export function ReviewView({
   const update = useMutation("review_update_item");
   const requestDraft = useMutation("review_request_draft");
   const archive = useMutation("review_archive");
-  const unarchive = useMutation("review_unarchive");
   const rpc = useRpc<typeof rpcContract>();
   const reviews = useReviews();
   const navigate = useBbNavigate();
   const compact = variant === "panel";
+
+  /** On the page, moves on to the next listed review once this one leaves the list. */
+  const leaveReview = () => {
+    if (compact) return;
+    // From the list as it was, without this review: the refreshed list may not have arrived yet.
+    const others = (reviews.data?.reviews ?? []).filter((candidate) => candidate.threadId !== threadId);
+    const next = firstListedReview(others);
+    navigate.toPluginPanel(PANEL_PATH, { subPath: next?.threadId ?? SETTINGS_SUBPATH, replace: true });
+  };
 
   const archiveReview = async () => {
     try {
@@ -343,12 +420,7 @@ export function ReviewView({
         onClick: () => void rpc.call("review_unarchive", { threadId }).catch((cause: unknown) => toast.error(errorText(cause))),
       },
     });
-    if (!compact) {
-      // From the list as it was, without this review: the refreshed list may not have arrived yet.
-      const others = (reviews.data?.reviews ?? []).filter((candidate) => candidate.threadId !== threadId);
-      const next = firstListedReview(others);
-      navigate.toPluginPanel(PANEL_PATH, { subPath: next?.threadId ?? SETTINGS_SUBPATH, replace: true });
-    }
+    leaveReview();
   };
 
   const archiveButton = (
@@ -420,26 +492,7 @@ export function ReviewView({
             ) : null}
           </header>
 
-          {phase === "archived" ? (
-            <Notice
-              action={
-                review.threadState === "archived" ? (
-                  <Button
-                    variant="outline"
-                    size="sm"
-                    disabled={unarchive.isPending}
-                    onClick={() =>
-                      void unarchive.mutate({ threadId }).catch((cause: unknown) => toast.error(errorText(cause)))
-                    }
-                  >
-                    Unarchive
-                  </Button>
-                ) : null
-              }
-            >
-              {review.threadState === "deleted" ? "This review's thread was deleted." : "This review's thread is archived."}
-            </Notice>
-          ) : null}
+          {phase === "archived" ? <ArchivedNotice review={review} onDeleted={leaveReview} /> : null}
 
           {review.posts.map((posted, index) => (
             <div

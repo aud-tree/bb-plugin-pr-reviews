@@ -23,7 +23,8 @@ The review thread records its draft through three agent tools instead of
 posting anything itself; only the Post button posts. Archive a review from
 its page when you're done, with Undo for a few seconds after; once a PR is
 merged or closed, the next check archives its review for you. Either way,
-the worktree is removed about five minutes later.
+the worktree is removed about five minutes later. Delete an archived review,
+or all of them from the sidebar, to remove it and its thread for good.
 
 It needs `gh` signed in to GitHub and a bb project for each repository's
 checkout.
