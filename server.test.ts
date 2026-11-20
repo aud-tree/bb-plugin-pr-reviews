@@ -56,6 +56,12 @@ describe("pending review requests", () => {
       },
       experimental_callHostRpc: ({ method, input }) => {
         if (method === "searchRequestedPrs") return { prs: requested };
+        if (method === "pullRequestFiles") {
+          return {
+            headSha: "head123",
+            files: [{ path: "a.rb", previousPath: null, status: "modified", additions: 1, deletions: 0, patch: "@@ -1 +1 @@" }],
+          };
+        }
         if (method === "pullRequestStates") {
           const { prs } = input as { prs: { repo: string; number: number }[] };
           return { states: prs.map((entry) => ({ ...entry, state: "open", error: null })) };
@@ -162,6 +168,66 @@ describe("pending review requests", () => {
     assert.equal("enabled" in config, false);
   });
 
+  it("keeps a dismissed request off Pending and unstarted until it no longer requests review", async () => {
+    await setConfig({ autoStart: false });
+    requested = [pr(1)];
+    await check();
+
+    assert.deepEqual(await fake.harness.callRpc("pending_dismiss", { prKey: "intellum/exceed#1" }), { ok: true });
+    assert.deepEqual(await pendingKeys(), []);
+
+    assert.deepEqual((await check()).lines, ["Checked 1 review request(s); nothing new to list."]);
+    const dryRun = (await fake.harness.callRpc("poll_run", { dryRun: true })) as { lines: string[] };
+    assert.deepEqual(dryRun.lines, ["intellum/exceed#1 was dismissed."]);
+    await assert.rejects(fake.harness.callRpc("pending_start", { prKey: "intellum/exceed#1" }), /no longer pending/u);
+
+    await setConfig({ autoStart: true });
+    await check();
+    assert.deepEqual(spawnCalls(), []);
+    assert.deepEqual(await pendingKeys(), []);
+
+    // Once the request goes away the dismissal is forgotten, so a later request is listed again.
+    await setConfig({ autoStart: false });
+    requested = [];
+    await check();
+    requested = [pr(1)];
+    assert.deepEqual((await check()).lines, ["Listed intellum/exceed#1 as pending (someone: PR 1)."]);
+  });
+
+  it("restores a dismissed request, but not one that stopped requesting review", async () => {
+    await setConfig({ autoStart: false });
+    requested = [pr(1)];
+    await check();
+
+    await fake.harness.callRpc("pending_dismiss", { prKey: "intellum/exceed#1" });
+    assert.deepEqual(await fake.harness.callRpc("pending_restore", { prKey: "intellum/exceed#1" }), { ok: true });
+    assert.deepEqual(await pendingKeys(), ["intellum/exceed#1"]);
+
+    await fake.harness.callRpc("pending_dismiss", { prKey: "intellum/exceed#1" });
+    requested = [];
+    await check();
+    await assert.rejects(
+      fake.harness.callRpc("pending_restore", { prKey: "intellum/exceed#1" }),
+      /no longer requests your review/u,
+    );
+  });
+
+  it("loads a pending request's diff, with no reviewed commit", async () => {
+    await setConfig({ autoStart: false });
+    requested = [pr(1)];
+    await check();
+
+    const result = (await fake.harness.callRpc("pending_files", { prKey: "intellum/exceed#1" })) as Record<string, unknown>;
+
+    assert.equal(result.headSha, "head123");
+    assert.equal(result.reviewedSha, null);
+    assert.deepEqual(
+      (result.files as { path: string }[]).map((file) => file.path),
+      ["a.rb"],
+    );
+    await assert.rejects(fake.harness.callRpc("pending_files", { prKey: "intellum/exceed#2" }), /no longer pending/u);
+  });
+
   it("starts a pending request from the CLI", async () => {
     await setConfig({ autoStart: false });
     requested = [pr(1)];
@@ -180,6 +246,19 @@ describe("pending review requests", () => {
     const again = await fake.harness.runCli(["start", "intellum/exceed#1"]);
     assert.equal(again.exitCode, 1);
     assert.match(again.stderr, /no longer pending/u);
+  });
+
+  it("dismisses a pending request from the CLI", async () => {
+    await setConfig({ autoStart: false });
+    requested = [pr(1)];
+    await check();
+
+    assert.deepEqual(await fake.harness.runCli(["dismiss", "intellum/exceed#1"]), {
+      exitCode: 0,
+      stdout: "Dismissed the review request of intellum/exceed#1.\n",
+      stderr: "",
+    });
+    assert.deepEqual(await pendingKeys(), []);
   });
 });
 

@@ -8,8 +8,9 @@ Review the pull requests that ask for your review without leaving bb.
   `git worktree`, or your own worktree script) and a review thread in it,
   filed under a **PR Reviews** thread section, outside your quiet hours and
   quiet days. Turn off **Start reviews automatically** and new requests wait
-  under **Pending** instead, each with a Start button. Prompt, model and
-  effort are set globally or per repository.
+  under **Pending** instead, each with its PR's diff and buttons to start the
+  review or dismiss the request. Prompt, model and effort are set globally or
+  per repository.
 - A **PR Reviews** page listing each review's proposed body and inline
   comments, with Approve, Edit and Remove on every part, a choice of Comment,
   Approve or Request changes, and a button that posts what you approved.

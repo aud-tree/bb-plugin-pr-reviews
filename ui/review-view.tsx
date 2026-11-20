@@ -16,7 +16,7 @@ import {
 } from "../shared.js";
 import {
   errorText,
-  firstListedReview,
+  firstListedSubPath,
   PANEL_PATH,
   PHASE_LABELS,
   phaseTone,
@@ -24,13 +24,25 @@ import {
   reviewPhase,
   SETTINGS_SUBPATH,
   useMutation,
+  usePending,
   useReview,
   useReviews,
 } from "./data.js";
 
 export function StatusPill({ review, className }: { review: Review; className?: string }) {
   const phase = reviewPhase(review);
-  const tone = phaseTone(phase);
+  return <Pill tone={phaseTone(phase)} label={PHASE_LABELS[phase]} className={className} />;
+}
+
+export function Pill({
+  tone,
+  label,
+  className,
+}: {
+  tone: ReturnType<typeof phaseTone>;
+  label: string;
+  className?: string;
+}) {
   return (
     <span
       className={cn(
@@ -52,7 +64,7 @@ export function StatusPill({ review, className }: { review: Review; className?: 
           tone === "danger" && "bg-destructive",
         )}
       />
-      {PHASE_LABELS[phase]}
+      {label}
     </span>
   );
 }
@@ -296,7 +308,7 @@ function PostBar({ review, compact }: { review: Review; compact: boolean }) {
   );
 }
 
-function Notice({ children, action }: { children: ReactNode; action?: ReactNode }) {
+export function Notice({ children, action }: { children: ReactNode; action?: ReactNode }) {
   return (
     <div className="flex flex-wrap items-center gap-3 rounded-lg border border-dashed border-border px-4 py-3 text-sm text-muted-foreground">
       <div className="min-w-0 flex-1">{children}</div>
@@ -393,16 +405,17 @@ export function ReviewView({
   const archive = useMutation("review_archive");
   const rpc = useRpc<typeof rpcContract>();
   const reviews = useReviews();
+  const pending = usePending();
   const navigate = useBbNavigate();
   const compact = variant === "panel";
 
-  /** On the page, moves on to the next listed review once this one leaves the list. */
+  /** On the page, moves on to the next listed item once this review leaves the list. */
   const leaveReview = () => {
     if (compact) return;
     // From the list as it was, without this review: the refreshed list may not have arrived yet.
     const others = (reviews.data?.reviews ?? []).filter((candidate) => candidate.threadId !== threadId);
-    const next = firstListedReview(others);
-    navigate.toPluginPanel(PANEL_PATH, { subPath: next?.threadId ?? SETTINGS_SUBPATH, replace: true });
+    const next = firstListedSubPath(others, pending.data?.requests ?? []);
+    navigate.toPluginPanel(PANEL_PATH, { subPath: next ?? SETTINGS_SUBPATH, replace: true });
   };
 
   const archiveReview = async () => {

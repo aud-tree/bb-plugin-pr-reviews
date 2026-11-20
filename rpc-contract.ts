@@ -18,6 +18,7 @@ export const TAGS = {
   pending: "pending",
   review: (threadId: string) => `review:${threadId}`,
   files: (threadId: string) => `files:${threadId}`,
+  pendingFiles: (prKey: string) => `pending-files:${prKey}`,
 } as const;
 
 export const reviewPostSchema = z.object({
@@ -86,6 +87,13 @@ export const statusSchema = z.object({
 export type WatcherStatus = z.infer<typeof statusSchema>;
 
 const threadIdInput = z.object({ threadId: z.string().min(1) }).strict();
+const prKeyInput = z.object({ prKey: z.string().min(1) }).strict();
+const filesOutput = z.object({
+  headSha: z.string(),
+  /** The commit the review ran at; null before a review has run. */
+  reviewedSha: z.string().nullable(),
+  files: z.array(prFileSchema),
+});
 const ok = z.object({ ok: z.literal(true) });
 
 export const rpcContract = defineRpcContract({
@@ -119,8 +127,23 @@ export const rpcContract = defineRpcContract({
   },
   /** Starts the review thread of a pending request, as a check does while automatic starts are on. */
   pending_start: {
-    input: z.object({ prKey: z.string().min(1) }).strict(),
+    input: prKeyInput,
     output: z.object({ threadId: z.string() }),
+  },
+  /** Takes the request off Pending until it no longer requests review; checks don't start it in the meantime. */
+  pending_dismiss: {
+    input: prKeyInput,
+    output: ok,
+  },
+  /** Lists a dismissed request under Pending again. */
+  pending_restore: {
+    input: prKeyInput,
+    output: ok,
+  },
+  pending_files: {
+    input: prKeyInput,
+    output: filesOutput,
+    tags: (input) => [TAGS.pendingFiles(input.prKey)],
   },
   review_get: {
     input: threadIdInput,
@@ -171,11 +194,7 @@ export const rpcContract = defineRpcContract({
   },
   review_files: {
     input: threadIdInput,
-    output: z.object({
-      headSha: z.string(),
-      reviewedSha: z.string().nullable(),
-      files: z.array(prFileSchema),
-    }),
+    output: filesOutput,
     tags: (input) => [TAGS.files(input.threadId)],
   },
 });

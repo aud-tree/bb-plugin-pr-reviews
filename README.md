@@ -42,6 +42,10 @@ bb plugin install .        # once; then `bb plugin dev` rebuilds and reloads on 
   `bb pr-reviews start`) starts one the same way. A request leaves Pending when
   its review starts, when it no longer requests review, or when a check runs
   with `autoStart` on.
+- Dismissing a pending request (the page's Dismiss button, or
+  `bb pr-reviews dismiss`) keeps it out of Pending and out of automatic starts
+  until it no longer requests review; Undo restores it. A request that comes
+  back after that is listed again.
 - A PR is skipped while it has an unarchived review thread. Archiving the
   thread (the review page's Archive button, or bb's thread menu) retires its
   environment: bb calls the provider's `remove` after a five-minute grace,

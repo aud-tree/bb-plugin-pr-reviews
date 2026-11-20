@@ -69,6 +69,11 @@ interface StoredReview {
   archived: boolean;
 }
 
+/** A review request a check found; a dismissed one stays out of Pending until it no longer requests review. */
+interface StoredRequest extends PendingRequest {
+  dismissedAt: number | null;
+}
+
 interface EnvironmentResource {
   checkout: string;
   path: string;
@@ -184,17 +189,32 @@ export default async function plugin(bb: BbPluginApi) {
   function reviewsForPr(key: string): StoredReview[] {
     return selectReviewsForPr.all(key).map((row) => parseRow(row) as StoredReview);
   }
-  function getPending(key: string): PendingRequest | null {
-    const row = selectPending.get(key) as { data: string } | undefined;
-    return row === undefined ? null : (JSON.parse(row.data) as PendingRequest);
+  function parseRequest(row: unknown): StoredRequest | null {
+    if (row === undefined || row === null) return null;
+    const request = JSON.parse((row as { data: string }).data) as StoredRequest;
+    return { ...request, dismissedAt: request.dismissedAt ?? null };
+  }
+  function getRequest(key: string): StoredRequest | null {
+    return parseRequest(selectPending.get(key));
+  }
+  function allRequests(): StoredRequest[] {
+    return selectAllPending.all().map((row) => parseRequest(row) as StoredRequest);
+  }
+  function toPending({ dismissedAt: _dismissedAt, ...request }: StoredRequest): PendingRequest {
+    return request;
   }
   function allPending(): PendingRequest[] {
-    return (selectAllPending.all() as { data: string }[]).map((row) => JSON.parse(row.data) as PendingRequest);
+    return allRequests()
+      .filter((request) => request.dismissedAt === null)
+      .map(toPending);
   }
-  /** Keeps the time a check first listed the request, and refreshes its title and author. */
-  function putPending(pr: PullRequest, seenAt: number): void {
-    const request: PendingRequest = { ...pr, prKey: prKey(pr), seenAt };
-    upsertPending.run({ prKey: request.prKey, seenAt, data: JSON.stringify(request) });
+  /** The request when it is listed under Pending, so neither dismissed nor forgotten. */
+  function getPending(key: string): StoredRequest | null {
+    const request = getRequest(key);
+    return request?.dismissedAt === null ? request : null;
+  }
+  function putRequest(request: StoredRequest): void {
+    upsertPending.run({ prKey: request.prKey, seenAt: request.seenAt, data: JSON.stringify(request) });
   }
   /** Read-modify-write with no await in between, so agent and UI writes never interleave. */
   function mutateReview(
@@ -521,6 +541,32 @@ export default async function plugin(bb: BbPluginApi) {
     return threadId;
   }
 
+  function requirePending(key: string): StoredRequest {
+    const request = getPending(key);
+    if (request === null) {
+      throw new experimental_PluginRpcRefusal({ code: "not_found", message: "This review request is no longer pending" });
+    }
+    return request;
+  }
+
+  /** Takes the request off Pending; checks skip it, automatic starts included, until it no longer requests review. */
+  function dismissPendingRequest(key: string): StoredRequest {
+    const request = requirePending(key);
+    putRequest({ ...request, dismissedAt: Date.now() });
+    bb.rpc.experimental_invalidate([TAGS.pending]);
+    bb.log.info(`Dismissed the review request of ${request.repo}#${request.number}.`);
+    return request;
+  }
+
+  function restoreDismissedRequest(key: string): void {
+    const request = getRequest(key);
+    if (request === null) {
+      throw new experimental_PluginRpcRefusal({ code: "not_found", message: "This review request no longer requests your review" });
+    }
+    putRequest({ ...request, dismissedAt: null });
+    bb.rpc.experimental_invalidate([TAGS.pending]);
+  }
+
   let polling = false;
 
   async function poll(dryRun: boolean): Promise<PollReport> {
@@ -563,8 +609,8 @@ export default async function plugin(bb: BbPluginApi) {
       const failedStarts = (await bb.storage.kv.get<Record<string, number>>("failedStarts")) ?? {};
       const skipped = new Set((await bb.storage.kv.get<string[]>("skipped")) ?? []);
       const stillSkipped = new Set<string>();
-      const pendingBefore = new Map(allPending().map((request) => [request.prKey, request]));
-      const stillPending = new Set<string>();
+      const requestsBefore = new Map(allRequests().map((request) => [request.prKey, request]));
+      const keptRequests = new Set<string>();
       let failures = 0;
       for (const pr of prs) {
         const key = prKey(pr);
@@ -575,6 +621,12 @@ export default async function plugin(bb: BbPluginApi) {
         }
         if (starting.has(key) || (await liveReview(key)) !== null) {
           if (dryRun) lines.push(`${label} already has a review thread.`);
+          continue;
+        }
+        const previous = requestsBefore.get(key);
+        if (previous !== undefined && previous.dismissedAt !== null) {
+          keptRequests.add(key);
+          if (dryRun) lines.push(`${label} was dismissed.`);
           continue;
         }
         const failedAt = failedStarts[key];
@@ -589,8 +641,7 @@ export default async function plugin(bb: BbPluginApi) {
           continue;
         }
         if (!config.autoStart) {
-          stillPending.add(key);
-          const previous = pendingBefore.get(key);
+          keptRequests.add(key);
           if (dryRun) {
             lines.push(
               previous === undefined
@@ -599,9 +650,11 @@ export default async function plugin(bb: BbPluginApi) {
             );
             continue;
           }
-          // A manual start can land while this check awaits; no await separates this re-check from the write.
-          if (starting.has(key) || reviewsForPr(key).some((review) => !review.archived)) continue;
-          putPending(pr, previous?.seenAt ?? at);
+          // A start or a dismissal can land while this check awaits; no await separates this re-check from the write.
+          const current = getRequest(key);
+          const dismissed = current !== null && current.dismissedAt !== null;
+          if (starting.has(key) || reviewsForPr(key).some((review) => !review.archived) || dismissed) continue;
+          putRequest({ ...pr, prKey: key, seenAt: current?.seenAt ?? at, dismissedAt: null });
           if (previous === undefined) lines.push(`Listed ${label} as pending (${pr.author}: ${pr.title}).`);
           continue;
         }
@@ -623,10 +676,10 @@ export default async function plugin(bb: BbPluginApi) {
       if (!dryRun) {
         await bb.storage.kv.set("failedStarts", failedStarts);
         await bb.storage.kv.set("skipped", [...stillSkipped]);
-        // A request leaves Pending once it is no longer open and requesting review, or once a check handled it with
-        // automatic starts on.
-        for (const key of pendingBefore.keys()) {
-          if (!stillPending.has(key)) deletePendingRow.run(key);
+        // A request is forgotten once it no longer requests review, or once a check with automatic starts on handled
+        // it. A dismissal lasts until the former.
+        for (const key of requestsBefore.keys()) {
+          if (!keptRequests.has(key)) deletePendingRow.run(key);
         }
         bb.rpc.experimental_invalidate([TAGS.pending]);
       }
@@ -758,16 +811,16 @@ export default async function plugin(bb: BbPluginApi) {
 
   const filesCache = new Map<string, { at: number; headSha: string; files: PrFile[] }>();
 
-  async function prFiles(review: StoredReview, fresh = false) {
-    const cached = filesCache.get(review.prKey);
+  async function prFiles(pr: { prKey: string; repo: string; number: number }, fresh = false) {
+    const cached = filesCache.get(pr.prKey);
     if (!fresh && cached !== undefined && Date.now() - cached.at < FILES_TTL) return cached;
     const result = await host.call(
       "pullRequestFiles",
-      { repo: review.repo, number: review.number },
+      { repo: pr.repo, number: pr.number },
       { hostId: await primaryHostId(), timeoutMs: 4 * MINUTE },
     );
     const entry = { at: Date.now(), ...result };
-    filesCache.set(review.prKey, entry);
+    filesCache.set(pr.prKey, entry);
     return entry;
   }
 
@@ -1004,6 +1057,18 @@ export default async function plugin(bb: BbPluginApi) {
     }),
     pending_list: () => ({ requests: allPending() }),
     pending_start: async ({ prKey: key }) => ({ threadId: await startPendingReview(key) }),
+    pending_dismiss: ({ prKey: key }) => {
+      dismissPendingRequest(key);
+      return { ok: true as const };
+    },
+    pending_restore: ({ prKey: key }) => {
+      restoreDismissedRequest(key);
+      return { ok: true as const };
+    },
+    pending_files: async ({ prKey: key }) => {
+      const { headSha, files } = await prFiles(requirePending(key), true);
+      return { headSha, reviewedSha: null, files };
+    },
     review_get: async ({ threadId }) => {
       const review = getReview(threadId);
       return { review: review === null ? null : await toReview(review) };
@@ -1092,6 +1157,23 @@ export default async function plugin(bb: BbPluginApi) {
     ].join("\n");
   }
 
+  function parsePrArgument(value: string): { key: string; label: string } {
+    const match = /^([^#\s]+)#(\d+)$/u.exec(value.trim());
+    if (match === null) {
+      throw new PluginCliError("Name the pull request as owner/name#number", { code: "invalid_arguments" });
+    }
+    return { key: prKey({ repo: match[1], number: Number(match[2]) }), label: `${match[1]}#${match[2]}` };
+  }
+
+  async function asCliError<T>(run: () => T | Promise<T>): Promise<T> {
+    try {
+      return await run();
+    } catch (error) {
+      if (error instanceof experimental_PluginRpcRefusal) throw new PluginCliError(error.message, { code: error.code });
+      throw error;
+    }
+  }
+
   bb.cli.register(
     defineCli({
       name: "pr-reviews",
@@ -1159,20 +1241,21 @@ export default async function plugin(bb: BbPluginApi) {
           ],
           options: { json: { type: "boolean", description: "Print JSON" } },
           async run({ positionals, options }) {
-            const match = /^([^#\s]+)#(\d+)$/u.exec(positionals.pr.trim());
-            if (match === null) {
-              throw new PluginCliError("Name the pull request as owner/name#number", { code: "invalid_arguments" });
-            }
-            const label = `${match[1]}#${match[2]}`;
-            let threadId: string;
-            try {
-              threadId = await startPendingReview(prKey({ repo: match[1], number: Number(match[2]) }));
-            } catch (error) {
-              if (error instanceof experimental_PluginRpcRefusal) throw new PluginCliError(error.message, { code: error.code });
-              throw error;
-            }
+            const { key, label } = parsePrArgument(positionals.pr);
+            const threadId = await asCliError(() => startPendingReview(key));
             if (options.json) return { exitCode: 0, stdout: `${JSON.stringify({ threadId }, null, 2)}\n` };
             return { exitCode: 0, stdout: `Started a review of ${label} in thread ${threadId}.\n` };
+          },
+        }),
+        dismiss: cliCommand({
+          summary: "Take a pending request off Pending until it no longer requests your review",
+          positionals: [
+            { name: "pr", required: true, description: "The pull request as owner/name#number, from `bb pr-reviews pending`" },
+          ],
+          async run({ positionals }) {
+            const { key, label } = parsePrArgument(positionals.pr);
+            await asCliError(() => dismissPendingRequest(key));
+            return { exitCode: 0, stdout: `Dismissed the review request of ${label}.\n` };
           },
         }),
         delete: cliCommand({

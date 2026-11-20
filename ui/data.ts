@@ -2,18 +2,31 @@ import {
   experimental_useRpcMutation as useRpcMutation,
   experimental_useRpcQuery as useRpcQuery,
 } from "@get-bb/plugin-sdk/app";
-import { rpcContract, type Review } from "../rpc-contract.js";
+import { rpcContract, type PendingRequest, type Review } from "../rpc-contract.js";
 
 export const PANEL_ID = "reviews";
 export const PANEL_PATH = "reviews";
-/** The page's sub-path for the watcher status and settings; the bare page opens the first review. */
+/** The page's sub-path for the watcher status and settings; the bare page opens the first listed item. */
 export const SETTINGS_SUBPATH = "settings";
+const PENDING_SUBPATH = "pending";
 
-/** The review a page sub-path names, or null for the bare page and the settings page. */
+/** The review a page sub-path names, or null for the bare page, the settings and a pending request. */
 export function threadIdFromSubPath(subPath: string): string | null {
   const first = subPath.split("/")[0];
-  if (!first || first === SETTINGS_SUBPATH) return null;
+  if (!first || first === SETTINGS_SUBPATH || first === PENDING_SUBPATH) return null;
   return decodeURIComponent(first);
+}
+
+/** A pending request's page, as plain path segments so the PR key's `/` and `#` need no encoding. */
+export function pendingSubPath(request: Pick<PendingRequest, "repo" | "number">): string {
+  return `${PENDING_SUBPATH}/${request.repo}/${request.number}`;
+}
+
+/** The PR key of the pending request a page sub-path names, or null for any other page. */
+export function pendingKeyFromSubPath(subPath: string): string | null {
+  const [first, owner, name, number] = subPath.split("/");
+  if (first !== PENDING_SUBPATH || !owner || !name || !/^\d+$/u.test(number ?? "")) return null;
+  return `${owner}/${name}#${number}`.toLowerCase();
 }
 
 export function useReviews() {
@@ -38,6 +51,10 @@ export function useConfig() {
 
 export function useFiles(threadId: string) {
   return useRpcQuery({ contract: rpcContract, method: "review_files", input: { threadId } });
+}
+
+export function usePendingFiles(prKey: string) {
+  return useRpcQuery({ contract: rpcContract, method: "pending_files", input: { prKey } });
 }
 
 export function useMutation<Method extends keyof typeof rpcContract & string>(method: Method) {
@@ -114,9 +131,13 @@ export function groupReviews(reviews: readonly Review[], includeArchived: boolea
     .filter((group) => group.reviews.length > 0);
 }
 
-/** The review the sidebar lists first, leaving out archived ones. */
-export function firstListedReview(reviews: readonly Review[]): Review | null {
-  return groupReviews(reviews, false)[0]?.reviews[0] ?? null;
+/** The page of the item the sidebar lists first, leaving out archived reviews; null when it lists nothing. */
+export function firstListedSubPath(reviews: readonly Review[], requests: readonly PendingRequest[]): string | null {
+  const groups = groupReviews(reviews, false);
+  const before = groups.find((group) => group.index < PENDING_GROUP_INDEX);
+  if (before !== undefined) return before.reviews[0].threadId;
+  if (requests.length > 0) return pendingSubPath(requests[0]);
+  return groups[0]?.reviews[0]?.threadId ?? null;
 }
 
 export function phaseTone(phase: Phase): "active" | "attention" | "muted" | "danger" {

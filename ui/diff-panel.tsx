@@ -4,7 +4,7 @@ import { Button } from "@/components/ui/button";
 import { Icon } from "@/components/ui/icon";
 import { cn } from "@/lib/utils";
 import type { DraftComment, PrFile } from "../shared.js";
-import { useFiles, useReview } from "./data.js";
+import { useFiles, usePendingFiles, useReview } from "./data.js";
 
 /** Expanded by default up to this many files; bigger PRs start collapsed. */
 const EXPAND_LIMIT = 25;
@@ -80,17 +80,32 @@ function FileSection({
   );
 }
 
-/** The PR's diff from GitHub, with each file's proposed comments listed above it. */
-export function DiffPanel({
-  threadId,
-  target,
-}: {
-  threadId: string;
-  /** A file to scroll to; a new object for each request. */
-  target: { path: string } | null;
-}) {
+/** A file to scroll to; a new object for each request. */
+type FileTarget = { path: string } | null;
+
+const NO_COMMENTS: readonly DraftComment[] = [];
+
+/** A review's PR diff from GitHub, with each file's proposed comments listed above it. */
+export function DiffPanel({ threadId, target }: { threadId: string; target: FileTarget }) {
   const files = useFiles(threadId);
   const review = useReview(threadId);
+  return <PrDiff files={files} comments={review.data?.review?.draft?.comments ?? NO_COMMENTS} target={target} />;
+}
+
+/** A pending request's PR diff from GitHub, before any review has run. */
+export function PendingDiffPanel({ prKey, target }: { prKey: string; target: FileTarget }) {
+  return <PrDiff files={usePendingFiles(prKey)} comments={NO_COMMENTS} target={target} />;
+}
+
+function PrDiff({
+  files,
+  comments,
+  target,
+}: {
+  files: ReturnType<typeof useFiles> | ReturnType<typeof usePendingFiles>;
+  comments: readonly DraftComment[];
+  target: FileTarget;
+}) {
   const [view, setView] = useState<"unified" | "split">("unified");
   const [overrides, setOverrides] = useState<Record<string, boolean>>({});
   const scroller = useRef<HTMLDivElement>(null);
@@ -98,11 +113,11 @@ export function DiffPanel({
   const list = files.data?.files ?? [];
   const byPath = useMemo(() => {
     const map = new Map<string, DraftComment[]>();
-    for (const comment of review.data?.review?.draft?.comments ?? []) {
+    for (const comment of comments) {
       map.set(comment.path, [...(map.get(comment.path) ?? []), comment]);
     }
     return map;
-  }, [review.data]);
+  }, [comments]);
   const expandedByDefault = list.length <= EXPAND_LIMIT;
   const isExpanded = (path: string) => overrides[path] ?? expandedByDefault;
 

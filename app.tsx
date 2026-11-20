@@ -10,11 +10,12 @@ import {
   type JsonValue,
   type PluginEnvironmentProviderInputsProps,
 } from "@get-bb/plugin-sdk/app";
-import { DiffPanel } from "./ui/diff-panel.js";
+import { DiffPanel, PendingDiffPanel } from "./ui/diff-panel.js";
 import {
-  firstListedReview,
+  firstListedSubPath,
   PANEL_ID,
   PANEL_PATH,
+  pendingKeyFromSubPath,
   reviewPhase,
   SETTINGS_SUBPATH,
   threadIdFromSubPath,
@@ -22,6 +23,7 @@ import {
   useReviews,
 } from "./ui/data.js";
 import { OverviewPage, ReviewsSidebar } from "./ui/pages.js";
+import { PendingView } from "./ui/pending-view.js";
 import { ReviewView } from "./ui/review-view.js";
 import { SettingsForm } from "./ui/settings-form.js";
 
@@ -65,13 +67,24 @@ function useFileTarget(tab: typeof PAGE_DIFF_TAB | typeof THREAD_DIFF_TAB): { pa
 
 let diffOpenedThisSession = false;
 
-function ReviewPage({ threadId }: { threadId: string }) {
+/** Opens the page's diff tab the first time a review or pending request is opened in this session. */
+function useDiffOpenedOnce(): ReturnType<typeof useAppPanel> {
   const panel = useAppPanel();
   useEffect(() => {
     if (diffOpenedThisSession) return;
     diffOpenedThisSession = true;
     panel.openTab({ tab: PAGE_DIFF_TAB });
   }, [panel]);
+  return panel;
+}
+
+function PendingPage({ prKey }: { prKey: string }) {
+  useDiffOpenedOnce();
+  return <PendingView key={prKey} prKey={prKey} />;
+}
+
+function ReviewPage({ threadId }: { threadId: string }) {
+  const panel = useDiffOpenedOnce();
   return (
     <ReviewView
       key={threadId}
@@ -82,33 +95,39 @@ function ReviewPage({ threadId }: { threadId: string }) {
   );
 }
 
-/** The bare page, where the nav lands: the first listed review, or the settings when there is none. */
+/** The bare page, where the nav lands: the first listed item, or the settings when there is none. */
 function LandingPage() {
-  const { data, error } = useReviews();
+  const reviews = useReviews();
+  const pending = usePending();
   const navigate = useBbNavigate();
-  const firstId = data === undefined ? undefined : (firstListedReview(data.reviews)?.threadId ?? null);
+  const first =
+    reviews.data === undefined || pending.data === undefined
+      ? undefined
+      : firstListedSubPath(reviews.data.reviews, pending.data.requests);
   useEffect(() => {
-    if (firstId) navigate.toPluginPanel(PANEL_PATH, { subPath: firstId, replace: true });
-  }, [firstId, navigate]);
-  if (firstId === undefined && error === null) {
+    if (first) navigate.toPluginPanel(PANEL_PATH, { subPath: first, replace: true });
+  }, [first, navigate]);
+  if (first === undefined && reviews.error === null && pending.error === null) {
     return <p className="p-4 text-sm text-muted-foreground">Loading reviews…</p>;
   }
-  return firstId ? null : <OverviewPage />;
+  return first ? null : <OverviewPage />;
 }
 
 function ReviewsPage({ subPath }: { subPath: string }) {
   const threadId = threadIdFromSubPath(subPath);
   if (threadId !== null) return <ReviewPage threadId={threadId} />;
+  const pendingKey = pendingKeyFromSubPath(subPath);
+  if (pendingKey !== null) return <PendingPage prKey={pendingKey} />;
   return subPath.split("/")[0] === SETTINGS_SUBPATH ? <OverviewPage /> : <LandingPage />;
 }
 
 function PageDiffTab({ subPath }: { subPath: string }) {
   const target = useFileTarget(PAGE_DIFF_TAB);
   const threadId = threadIdFromSubPath(subPath);
-  if (threadId === null) {
-    return <p className="p-4 text-sm text-muted-foreground">Pick a review to see its pull request's diff.</p>;
-  }
-  return <DiffPanel key={threadId} threadId={threadId} target={target} />;
+  if (threadId !== null) return <DiffPanel key={threadId} threadId={threadId} target={target} />;
+  const pendingKey = pendingKeyFromSubPath(subPath);
+  if (pendingKey !== null) return <PendingDiffPanel key={pendingKey} prKey={pendingKey} target={target} />;
+  return <p className="p-4 text-sm text-muted-foreground">Pick a review to see its pull request's diff.</p>;
 }
 
 function ThreadDiffTab({ threadId }: { threadId: string }) {
@@ -168,7 +187,7 @@ export default definePluginApp((app) => {
     icon: "FileDiff",
     layout: "flush",
     component: PageDiffTab,
-    useVisible: ({ subPath }) => threadIdFromSubPath(subPath) !== null,
+    useVisible: ({ subPath }) => threadIdFromSubPath(subPath) !== null || pendingKeyFromSubPath(subPath) !== null,
   });
   app.slots.experimental_tab({
     ...THREAD_REVIEW_TAB,

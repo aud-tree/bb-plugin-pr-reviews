@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { UrlLink, useBbNavigate } from "@get-bb/plugin-sdk/app";
+import { useBbNavigate } from "@get-bb/plugin-sdk/app";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { Icon } from "@/components/ui/icon";
@@ -7,10 +7,12 @@ import { cn } from "@/lib/utils";
 import type { PendingRequest, PollReport, Review } from "../rpc-contract.js";
 import {
   errorText,
-  firstListedReview,
+  firstListedSubPath,
   groupReviews,
   PANEL_PATH,
   PENDING_GROUP_INDEX,
+  pendingKeyFromSubPath,
+  pendingSubPath,
   relativeTime,
   reviewPhase,
   SETTINGS_SUBPATH,
@@ -20,63 +22,55 @@ import {
   useReviews,
   useStatus,
 } from "./data.js";
+import { DismissButton, StartButton } from "./pending-view.js";
 import { StatusPill } from "./review-view.js";
 import { SettingsForm } from "./settings-form.js";
 
-/** Starts a pending request's review thread and opens the review. */
-function StartButton({ request }: { request: PendingRequest }) {
-  const start = useMutation("pending_start");
-  const navigate = useBbNavigate();
-  const label = `${request.repo}#${request.number}`;
-  const startReview = async () => {
-    let threadId: string;
-    try {
-      ({ threadId } = await start.mutate({ prKey: request.prKey }));
-    } catch (cause) {
-      toast.error(`Could not start the review of ${label}: ${errorText(cause)}`);
-      return;
-    }
-    toast.success(`Started a review of ${label}`);
-    navigate.toPluginPanel(PANEL_PATH, { subPath: threadId });
-  };
-  return (
-    <Button
-      variant="outline"
-      size="sm"
-      className="shrink-0"
-      disabled={start.isPending}
-      aria-label={`Start a review of ${label}`}
-      onClick={() => void startReview()}
-    >
-      <Icon name={start.isPending ? "Loader" : "Play"} className={cn("size-3.5", start.isPending && "animate-spin")} />
-      {start.isPending ? "Starting…" : "Start"}
-    </Button>
-  );
+interface SidebarItem {
+  key: string;
+  subPath: string;
+  title: string;
+  repo: string;
+  number: number;
+  author: string;
 }
 
-function SidebarPendingGroup({ requests }: { requests: readonly PendingRequest[] }) {
-  if (requests.length === 0) return null;
+function SidebarGroup({ title, items, selected }: { title: string; items: readonly SidebarItem[]; selected: string | null }) {
+  const navigate = useBbNavigate();
+  if (items.length === 0) return null;
   return (
     <div className="mt-3">
-      <div className="px-2 pb-1 text-xs font-medium text-muted-foreground">Pending</div>
-      {requests.map((request) => (
-        <div key={request.prKey} className="flex items-center gap-2 rounded-md px-2 py-1.5 hover:bg-state-hover">
-          <UrlLink href={request.url} title="Open on GitHub" className="flex min-w-0 flex-1 flex-col gap-0.5">
-            <span className="truncate">{request.title}</span>
-            <span className="flex items-center gap-1.5 text-xs text-muted-foreground">
-              <span className="truncate font-mono">
-                {request.repo.split("/")[1]}#{request.number}
-              </span>
-              <span>·</span>
-              <span className="truncate">{request.author}</span>
+      <div className="px-2 pb-1 text-xs font-medium text-muted-foreground">{title}</div>
+      {items.map((item) => (
+        <button
+          key={item.key}
+          type="button"
+          onClick={() => navigate.toPluginPanel(PANEL_PATH, { subPath: item.subPath })}
+          className={cn(
+            "flex w-full flex-col gap-0.5 rounded-md px-2 py-1.5 text-left hover:bg-state-hover",
+            selected === item.key && "bg-state-active",
+          )}
+        >
+          <span className="truncate">{item.title}</span>
+          <span className="flex items-center gap-1.5 text-xs text-muted-foreground">
+            <span className="truncate font-mono">
+              {item.repo.split("/")[1]}#{item.number}
             </span>
-          </UrlLink>
-          <StartButton request={request} />
-        </div>
+            <span>·</span>
+            <span className="truncate">{item.author}</span>
+          </span>
+        </button>
       ))}
     </div>
   );
 }
+
+const reviewItem = (review: Review): SidebarItem => ({ ...review, key: review.threadId, subPath: review.threadId });
+const pendingItem = (request: PendingRequest): SidebarItem => ({
+  ...request,
+  key: request.prKey,
+  subPath: pendingSubPath(request),
+});
 
 /** Replaces the thread list while the PR Reviews page is open. */
 export function ReviewsSidebar({ subPath }: { subPath: string }) {
@@ -86,42 +80,20 @@ export function ReviewsSidebar({ subPath }: { subPath: string }) {
   const [showArchived, setShowArchived] = useState(false);
   const [confirmingDelete, setConfirmingDelete] = useState(false);
   const deleteArchived = useMutation("reviews_delete_archived");
-  const selected = threadIdFromSubPath(subPath);
+  const selectedThreadId = threadIdFromSubPath(subPath);
+  const selected = selectedThreadId ?? pendingKeyFromSubPath(subPath);
   const reviews = data?.reviews ?? [];
   const requests = pending.data?.requests ?? [];
   const archivedCount = reviews.filter((review) => reviewPhase(review) === "archived").length;
   const groups = groupReviews(reviews, showArchived);
-
   const renderGroup = (group: { title: string; reviews: Review[] }) => (
-    <div key={group.title} className="mt-3">
-      <div className="px-2 pb-1 text-xs font-medium text-muted-foreground">{group.title}</div>
-      {group.reviews.map((review) => (
-        <button
-          key={review.threadId}
-          type="button"
-          onClick={() => navigate.toPluginPanel(PANEL_PATH, { subPath: review.threadId })}
-          className={cn(
-            "flex w-full flex-col gap-0.5 rounded-md px-2 py-1.5 text-left hover:bg-state-hover",
-            selected === review.threadId && "bg-state-active",
-          )}
-        >
-          <span className="truncate">{review.title}</span>
-          <span className="flex items-center gap-1.5 text-xs text-muted-foreground">
-            <span className="truncate font-mono">
-              {review.repo.split("/")[1]}#{review.number}
-            </span>
-            <span>·</span>
-            <span className="truncate">{review.author}</span>
-          </span>
-        </button>
-      ))}
-    </div>
+    <SidebarGroup key={group.title} title={group.title} items={group.reviews.map(reviewItem)} selected={selected} />
   );
 
   const deleteAllArchived = async () => {
     // From the list as it was: once the deletion lands, the selected review may no longer be in it.
     const selectedWasArchived = reviews.some(
-      (review) => review.threadId === selected && reviewPhase(review) === "archived",
+      (review) => review.threadId === selectedThreadId && reviewPhase(review) === "archived",
     );
     let result: { deleted: number; errors: string[] };
     try {
@@ -136,7 +108,7 @@ export function ReviewsSidebar({ subPath }: { subPath: string }) {
     if (result.errors.length > 0) toast.error(result.errors.join("\n"));
     if (selectedWasArchived) {
       navigate.toPluginPanel(PANEL_PATH, {
-        subPath: firstListedReview(reviews)?.threadId ?? SETTINGS_SUBPATH,
+        subPath: firstListedSubPath(reviews, requests) ?? SETTINGS_SUBPATH,
         replace: true,
       });
     }
@@ -160,7 +132,7 @@ export function ReviewsSidebar({ subPath }: { subPath: string }) {
           <p className="px-2 py-2 text-xs text-destructive">{error.message}</p>
         ) : null}
         {groups.filter((group) => group.index < PENDING_GROUP_INDEX).map(renderGroup)}
-        <SidebarPendingGroup requests={requests} />
+        <SidebarGroup title="Pending" items={requests.map(pendingItem)} selected={selected} />
         {groups.filter((group) => group.index >= PENDING_GROUP_INDEX).map(renderGroup)}
         {reviews.length === 0 && requests.length === 0 && data !== undefined ? (
           <p className="px-2 py-3 text-xs text-muted-foreground">No reviews yet.</p>
@@ -279,6 +251,7 @@ function WatcherStatus() {
 
 function PendingList() {
   const { data } = usePending();
+  const navigate = useBbNavigate();
   const requests = data?.requests ?? [];
   if (requests.length === 0) return null;
   return (
@@ -286,18 +259,21 @@ function PendingList() {
       <h3 className="border-b border-border px-4 py-2 text-sm font-semibold">Pending</h3>
       <ul className="divide-y divide-border">
         {requests.map((request) => (
-          <li key={request.prKey} className="flex items-center gap-3 px-4 py-2.5 text-sm">
-            <span className="min-w-0 flex-1">
-              <UrlLink href={request.url} title="Open on GitHub" className="block truncate hover:underline">
-                {request.title}
-              </UrlLink>
+          <li key={request.prKey} className="flex items-center gap-2 pr-4 text-sm hover:bg-state-hover">
+            <button
+              type="button"
+              onClick={() => navigate.toPluginPanel(PANEL_PATH, { subPath: pendingSubPath(request) })}
+              className="min-w-0 flex-1 py-2.5 pl-4 text-left"
+            >
+              <span className="block truncate">{request.title}</span>
               <span className="block truncate text-xs text-muted-foreground">
                 <span className="font-mono">
                   {request.repo}#{request.number}
                 </span>{" "}
                 · {request.author} · listed {relativeTime(request.seenAt)}
               </span>
-            </span>
+            </button>
+            <DismissButton request={request} />
             <StartButton request={request} />
           </li>
         ))}
