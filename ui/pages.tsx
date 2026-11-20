@@ -78,12 +78,14 @@ export function ReviewsSidebar({ subPath }: { subPath: string }) {
   const pending = usePending();
   const navigate = useBbNavigate();
   const [showArchived, setShowArchived] = useState(false);
+  const [showDismissed, setShowDismissed] = useState(false);
   const [confirmingDelete, setConfirmingDelete] = useState(false);
   const deleteArchived = useMutation("reviews_delete_archived");
   const selectedThreadId = threadIdFromSubPath(subPath);
   const selected = selectedThreadId ?? pendingKeyFromSubPath(subPath);
   const reviews = data?.reviews ?? [];
   const requests = pending.data?.requests ?? [];
+  const dismissed = pending.data?.dismissed ?? [];
   const archivedCount = reviews.filter((review) => reviewPhase(review) === "archived").length;
   const groups = groupReviews(reviews, showArchived);
   const renderGroup = (group: { title: string; reviews: Review[] }) => (
@@ -133,14 +135,24 @@ export function ReviewsSidebar({ subPath }: { subPath: string }) {
         ) : null}
         {groups.filter((group) => group.index < PENDING_GROUP_INDEX).map(renderGroup)}
         <SidebarGroup title="Pending" items={requests.map(pendingItem)} selected={selected} />
+        {showDismissed ? <SidebarGroup title="Dismissed" items={dismissed.map(pendingItem)} selected={selected} /> : null}
         {groups.filter((group) => group.index >= PENDING_GROUP_INDEX).map(renderGroup)}
         {reviews.length === 0 && requests.length === 0 && data !== undefined ? (
           <p className="px-2 py-3 text-xs text-muted-foreground">No reviews yet.</p>
         ) : null}
       </div>
-      {archivedCount > 0 ? (
+      {archivedCount > 0 || dismissed.length > 0 ? (
         <div className="shrink-0 border-t border-border px-2 py-1.5">
-          {confirmingDelete ? (
+          {dismissed.length > 0 ? (
+            <button
+              type="button"
+              className="w-full px-2 py-1 text-left text-xs text-muted-foreground hover:text-foreground"
+              onClick={() => setShowDismissed(!showDismissed)}
+            >
+              {showDismissed ? "Hide" : "Show"} {dismissed.length} dismissed
+            </button>
+          ) : null}
+          {archivedCount === 0 ? null : confirmingDelete ? (
             <div className="flex items-center gap-2 px-2 py-1 text-xs">
               <span className="min-w-0 flex-1 text-muted-foreground">
                 Permanently delete {archivedCount} archived review{archivedCount === 1 ? "" : "s"} and their threads?

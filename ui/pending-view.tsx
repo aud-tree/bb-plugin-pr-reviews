@@ -74,7 +74,27 @@ export function DismissButton({ request, onDismissed }: { request: PendingReques
   );
 }
 
-/** A pending request's page: what the review would cover, with Start and Dismiss. */
+/** Puts a dismissed request back under Pending. */
+export function RestoreButton({ request }: { request: PendingRequest }) {
+  const restore = useMutation("pending_restore");
+  const restoreRequest = async () => {
+    try {
+      await restore.mutate({ prKey: request.prKey });
+    } catch (cause) {
+      toast.error(`Could not move ${prLabel(request)} back to Pending: ${errorText(cause)}`);
+      return;
+    }
+    toast.success(`Moved ${prLabel(request)} back to Pending`);
+  };
+  return (
+    <Button size="sm" className="shrink-0" disabled={restore.isPending} onClick={() => void restoreRequest()}>
+      <Icon name="RotateCcw" className="size-3.5" />
+      Move back to Pending
+    </Button>
+  );
+}
+
+/** A pending or dismissed request's page: what the review would cover, with what can be done about it. */
 export function PendingView({ prKey }: { prKey: string }) {
   const pending = usePending();
   const reviews = useReviews();
@@ -89,6 +109,8 @@ export function PendingView({ prKey }: { prKey: string }) {
   }
   const requests = pending.data.requests;
   const request = requests.find((candidate) => candidate.prKey === prKey) ?? null;
+  const dismissed = pending.data.dismissed.find((candidate) => candidate.prKey === prKey) ?? null;
+  const shown = request ?? dismissed;
   const review =
     reviews.data?.reviews.find((candidate) => candidate.prKey === prKey && reviewPhase(candidate) !== "archived") ?? null;
 
@@ -103,7 +125,7 @@ export function PendingView({ prKey }: { prKey: string }) {
   return (
     <div className="h-full min-h-0 flex-1 overflow-y-auto">
       <div className="mx-auto w-full max-w-3xl space-y-3 px-4 py-4 md:px-5">
-        {request === null ? (
+        {shown === null ? (
           <Notice
             action={
               review === null ? null : (
@@ -117,30 +139,41 @@ export function PendingView({ prKey }: { prKey: string }) {
               )
             }
           >
-            {review === null ? "This review request is no longer pending." : "This request's review has started."}
+            {review === null ? "This review request is no longer listed." : "This request's review has started."}
           </Notice>
         ) : (
           <>
             <header className="space-y-1.5">
               <div className="flex items-start gap-2">
-                <h2 className="min-w-0 flex-1 text-base font-semibold leading-snug">{request.title}</h2>
-                <Pill tone="attention" label="Pending" />
+                <h2 className="min-w-0 flex-1 text-base font-semibold leading-snug">{shown.title}</h2>
+                {dismissed === null ? <Pill tone="attention" label="Pending" /> : <Pill tone="muted" label="Dismissed" />}
               </div>
               <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground">
-                <UrlLink href={request.url} className="font-mono hover:text-foreground hover:underline">
-                  {prLabel(request)}
+                <UrlLink href={shown.url} className="font-mono hover:text-foreground hover:underline">
+                  {prLabel(shown)}
                 </UrlLink>
-                <span>by {request.author}</span>
-                <span>listed {relativeTime(request.seenAt)}</span>
+                <span>by {shown.author}</span>
+                {dismissed === null ? (
+                  <span>listed {relativeTime(shown.seenAt)}</span>
+                ) : (
+                  <span>dismissed {relativeTime(dismissed.dismissedAt)}</span>
+                )}
               </div>
               <div className="flex flex-wrap justify-end gap-2">
-                <DismissButton request={request} onDismissed={leave} />
-                <StartButton request={request} replace />
+                {request === null ? (
+                  <RestoreButton request={shown} />
+                ) : (
+                  <>
+                    <DismissButton request={request} onDismissed={leave} />
+                    <StartButton request={request} replace />
+                  </>
+                )}
               </div>
             </header>
             <Notice>
-              No review has started for this request. Start builds a worktree at the PR's head and starts its review thread;
-              Dismiss takes it off Pending until it no longer requests your review.
+              {request === null
+                ? "You dismissed this request, so checks don't list or start it. It is forgotten once the PR no longer requests your review."
+                : "No review has started for this request. Start builds a worktree at the PR's head and starts its review thread; Dismiss takes it off Pending until it no longer requests your review."}
             </Notice>
           </>
         )}

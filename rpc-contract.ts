@@ -67,6 +67,10 @@ export const pendingRequestSchema = prSchema.extend({
 });
 export type PendingRequest = z.infer<typeof pendingRequestSchema>;
 
+/** A request the user took off Pending; it is forgotten once it no longer requests review. */
+export const dismissedRequestSchema = pendingRequestSchema.extend({ dismissedAt: z.number() });
+export type DismissedRequest = z.infer<typeof dismissedRequestSchema>;
+
 export const pollReportSchema = z.object({
   at: z.number(),
   dryRun: z.boolean(),
@@ -122,7 +126,7 @@ export const rpcContract = defineRpcContract({
   },
   pending_list: {
     input: z.null(),
-    output: z.object({ requests: z.array(pendingRequestSchema) }),
+    output: z.object({ requests: z.array(pendingRequestSchema), dismissed: z.array(dismissedRequestSchema) }),
     tags: () => [TAGS.pending],
   },
   /** Starts the review thread of a pending request, as a check does while automatic starts are on. */

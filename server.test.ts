@@ -80,6 +80,10 @@ describe("pending review requests", () => {
     const { requests } = (await fake.harness.callRpc("pending_list", null)) as { requests: { prKey: string }[] };
     return requests.map((request) => request.prKey).sort();
   };
+  const dismissedKeys = async () => {
+    const { dismissed } = (await fake.harness.callRpc("pending_list", null)) as { dismissed: { prKey: string }[] };
+    return dismissed.map((request) => request.prKey).sort();
+  };
   const reviewIds = async () => {
     const { reviews } = (await fake.harness.callRpc("reviews_list", null)) as { reviews: { threadId: string }[] };
     return reviews.map((review) => review.threadId).sort();
@@ -175,6 +179,7 @@ describe("pending review requests", () => {
 
     assert.deepEqual(await fake.harness.callRpc("pending_dismiss", { prKey: "intellum/exceed#1" }), { ok: true });
     assert.deepEqual(await pendingKeys(), []);
+    assert.deepEqual(await dismissedKeys(), ["intellum/exceed#1"]);
 
     assert.deepEqual((await check()).lines, ["Checked 1 review request(s); nothing new to list."]);
     const dryRun = (await fake.harness.callRpc("poll_run", { dryRun: true })) as { lines: string[] };
@@ -186,10 +191,12 @@ describe("pending review requests", () => {
     assert.deepEqual(spawnCalls(), []);
     assert.deepEqual(await pendingKeys(), []);
 
-    // Once the request goes away the dismissal is forgotten, so a later request is listed again.
+    // A merged or closed PR, or one that stops requesting review, drops out of the search: the dismissed request is
+    // forgotten, so a later request is listed again.
     await setConfig({ autoStart: false });
     requested = [];
     await check();
+    assert.deepEqual(await dismissedKeys(), []);
     requested = [pr(1)];
     assert.deepEqual((await check()).lines, ["Listed intellum/exceed#1 as pending (someone: PR 1)."]);
   });
@@ -212,10 +219,11 @@ describe("pending review requests", () => {
     );
   });
 
-  it("loads a pending request's diff, with no reviewed commit", async () => {
+  it("loads a pending or dismissed request's diff, with no reviewed commit", async () => {
     await setConfig({ autoStart: false });
     requested = [pr(1)];
     await check();
+    await fake.harness.callRpc("pending_dismiss", { prKey: "intellum/exceed#1" });
 
     const result = (await fake.harness.callRpc("pending_files", { prKey: "intellum/exceed#1" })) as Record<string, unknown>;
 
@@ -225,7 +233,7 @@ describe("pending review requests", () => {
       (result.files as { path: string }[]).map((file) => file.path),
       ["a.rb"],
     );
-    await assert.rejects(fake.harness.callRpc("pending_files", { prKey: "intellum/exceed#2" }), /no longer pending/u);
+    await assert.rejects(fake.harness.callRpc("pending_files", { prKey: "intellum/exceed#2" }), /no longer listed/u);
   });
 
   it("starts a pending request from the CLI", async () => {
@@ -248,7 +256,7 @@ describe("pending review requests", () => {
     assert.match(again.stderr, /no longer pending/u);
   });
 
-  it("dismisses a pending request from the CLI", async () => {
+  it("dismisses and restores a pending request from the CLI", async () => {
     await setConfig({ autoStart: false });
     requested = [pr(1)];
     await check();
@@ -259,6 +267,15 @@ describe("pending review requests", () => {
       stderr: "",
     });
     assert.deepEqual(await pendingKeys(), []);
+    assert.equal((await fake.harness.runCli(["pending", "--dismissed"])).stdout, "intellum/exceed#1  someone  PR 1\n");
+
+    assert.deepEqual(await fake.harness.runCli(["restore", "intellum/exceed#1"]), {
+      exitCode: 0,
+      stdout: "Put the review request of intellum/exceed#1 back under Pending.\n",
+      stderr: "",
+    });
+    assert.deepEqual(await pendingKeys(), ["intellum/exceed#1"]);
+    assert.deepEqual(await dismissedKeys(), []);
   });
 });
 

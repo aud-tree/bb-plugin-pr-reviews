@@ -1,6 +1,6 @@
 ---
 name: pr-reviews
-description: Check the PR Reviews watcher, run a check for review requests now, list, start or dismiss pending review requests, list or delete review threads, or read and change its configuration with `bb pr-reviews`. In a PR review thread, record the proposed review with the pr_review_* tools.
+description: Check the PR Reviews watcher, run a check for review requests now, list, start, dismiss or restore pending review requests, list or delete review threads, or read and change its configuration with `bb pr-reviews`. In a PR review thread, record the proposed review with the pr_review_* tools.
 ---
 
 # PR Reviews
@@ -11,9 +11,10 @@ The PR Reviews plugin checks GitHub every 10 minutes for open pull requests that
 
 - `bb pr-reviews status [--json]`: whether reviews start automatically, whether quiet hours apply now, and the last check.
 - `bb pr-reviews poll [--dry-run] [--json]`: check now. `--dry-run` prints what would start or be listed as pending, changes nothing, and also runs in quiet hours.
-- `bb pr-reviews pending [--json]`: the review requests waiting to be started.
+- `bb pr-reviews pending [--dismissed] [--json]`: the review requests waiting to be started, or with `--dismissed` the dismissed ones.
 - `bb pr-reviews start <owner/name#number> [--json]`: start a pending request's review thread, as an automatic start would. Ask the user before starting one.
 - `bb pr-reviews dismiss <owner/name#number>`: take a pending request off Pending. Checks skip it, automatic starts included, until it no longer requests review. Ask the user before dismissing one.
+- `bb pr-reviews restore <owner/name#number>`: put a dismissed request back under Pending.
 - `bb pr-reviews list [--json]`: review threads, their state, and how much of each draft is approved.
 - `bb pr-reviews delete <threadId> [--json]` / `bb pr-reviews delete --archived [--json]`: permanently delete one archived review, or every archived one, with its thread; the conversation can't be recovered. A review that isn't archived is refused. Ask the user before deleting.
 - `bb pr-reviews config show`: the configuration as JSON.
@@ -26,6 +27,7 @@ Configuration keys: `autoStart` (start a review thread for each new request; whe
 - A PR is skipped while it has an unarchived review thread. Archiving the thread (the Archive button on its review, or bb's thread menu) removes its worktree about five minutes later, and a PR that still requests review then gets a new thread, or goes back to Pending, on the next check.
 - Quiet hours and quiet days only hold back automatic starts. With `autoStart` off, checks list new requests as pending at any hour, and a pending request can be started at any time.
 - A request leaves Pending when its review starts, when it is dismissed, when it no longer requests review, or when a check runs with `autoStart` on, which starts it.
+- A dismissed request is forgotten, not just hidden, at the first check after its PR is merged or closed or stops requesting review.
 - Each check, including quiet hours, archives the idle review threads whose PR was merged or closed. A thread mid-turn waits for a later check.
 - Each repository needs a bb project for its checkout, matched by the project's git remote unless the repository's entry names one.
 - A worktree script is called as `<script> new review-<n> --detach <ref>` from the checkout, must create `<checkout>-review-<n>` beside it, and is called as `<script> remove <path> --force` on cleanup.

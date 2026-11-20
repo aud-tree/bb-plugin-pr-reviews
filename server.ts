@@ -14,6 +14,7 @@ import { hostContract } from "./host-contract.js";
 import {
   rpcContract,
   TAGS,
+  type DismissedRequest,
   type PendingRequest,
   type PollReport,
   type Review,
@@ -207,6 +208,11 @@ export default async function plugin(bb: BbPluginApi) {
     return allRequests()
       .filter((request) => request.dismissedAt === null)
       .map(toPending);
+  }
+  function allDismissed(): DismissedRequest[] {
+    return allRequests().flatMap((request) =>
+      request.dismissedAt === null ? [] : [{ ...toPending(request), dismissedAt: request.dismissedAt }],
+    );
   }
   /** The request when it is listed under Pending, so neither dismissed nor forgotten. */
   function getPending(key: string): StoredRequest | null {
@@ -1055,7 +1061,7 @@ export default async function plugin(bb: BbPluginApi) {
     reviews_list: async () => ({
       reviews: await Promise.all(allReviews().map((review) => toReview(review))),
     }),
-    pending_list: () => ({ requests: allPending() }),
+    pending_list: () => ({ requests: allPending(), dismissed: allDismissed() }),
     pending_start: async ({ prKey: key }) => ({ threadId: await startPendingReview(key) }),
     pending_dismiss: ({ prKey: key }) => {
       dismissPendingRequest(key);
@@ -1066,7 +1072,11 @@ export default async function plugin(bb: BbPluginApi) {
       return { ok: true as const };
     },
     pending_files: async ({ prKey: key }) => {
-      const { headSha, files } = await prFiles(requirePending(key), true);
+      const request = getRequest(key);
+      if (request === null) {
+        throw new experimental_PluginRpcRefusal({ code: "not_found", message: "This review request is no longer listed" });
+      }
+      const { headSha, files } = await prFiles(request, true);
       return { headSha, reviewedSha: null, files };
     },
     review_get: async ({ threadId }) => {
@@ -1224,12 +1234,17 @@ export default async function plugin(bb: BbPluginApi) {
           },
         }),
         pending: cliCommand({
-          summary: "List the review requests waiting to be started",
-          options: { json: { type: "boolean", description: "Print JSON" } },
+          summary: "List the review requests waiting to be started (--dismissed: the dismissed ones)",
+          options: {
+            dismissed: { type: "boolean", description: "List the dismissed requests instead" },
+            json: { type: "boolean", description: "Print JSON" },
+          },
           async run({ options }) {
-            const requests = allPending();
+            const requests = options.dismissed ? allDismissed() : allPending();
             if (options.json) return { exitCode: 0, stdout: `${JSON.stringify(requests, null, 2)}\n` };
-            if (requests.length === 0) return { exitCode: 0, stdout: "No pending review requests.\n" };
+            if (requests.length === 0) {
+              return { exitCode: 0, stdout: `No ${options.dismissed ? "dismissed" : "pending"} review requests.\n` };
+            }
             const lines = requests.map((request) => `${request.repo}#${request.number}  ${request.author}  ${request.title}`);
             return { exitCode: 0, stdout: `${lines.join("\n")}\n` };
           },
@@ -1256,6 +1271,21 @@ export default async function plugin(bb: BbPluginApi) {
             const { key, label } = parsePrArgument(positionals.pr);
             await asCliError(() => dismissPendingRequest(key));
             return { exitCode: 0, stdout: `Dismissed the review request of ${label}.\n` };
+          },
+        }),
+        restore: cliCommand({
+          summary: "Put a dismissed request back under Pending",
+          positionals: [
+            {
+              name: "pr",
+              required: true,
+              description: "The pull request as owner/name#number, from `bb pr-reviews pending --dismissed`",
+            },
+          ],
+          async run({ positionals }) {
+            const { key, label } = parsePrArgument(positionals.pr);
+            await asCliError(() => restoreDismissedRequest(key));
+            return { exitCode: 0, stdout: `Put the review request of ${label} back under Pending.\n` };
           },
         }),
         delete: cliCommand({
