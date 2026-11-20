@@ -39,7 +39,8 @@ export const repoEntrySchema = z.object({
 export type RepoEntry = z.infer<typeof repoEntrySchema>;
 
 export const configSchema = z.object({
-  enabled: z.boolean(),
+  /** Starts a review thread for each new request; otherwise each request waits as pending until the user starts it. */
+  autoStart: z.boolean(),
   /** GitHub logins, lowercase; empty means any author. */
   authors: z.array(z.string().trim().min(1)),
   /** Empty means any repository, with the global settings. */
@@ -64,7 +65,7 @@ export const configSchema = z.object({
 export type Config = z.infer<typeof configSchema>;
 
 export const DEFAULT_CONFIG: Config = {
-  enabled: false,
+  autoStart: false,
   authors: [],
   repos: [],
   includeTeamRequests: false,
@@ -108,7 +109,7 @@ function minutes(time: string): number {
   return hours * 60 + mins;
 }
 
-/** Why no review may start at `now`, or null when one may. */
+/** Why no review may start automatically at `now`, or null when one may. */
 export function quietReason(
   config: Pick<Config, "quietHours" | "quietDays">,
   now: Date,

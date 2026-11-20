@@ -20,6 +20,10 @@ export function useReviews() {
   return useRpcQuery({ contract: rpcContract, method: "reviews_list", input: null });
 }
 
+export function usePending() {
+  return useRpcQuery({ contract: rpcContract, method: "pending_list", input: null });
+}
+
 export function useReview(threadId: string) {
   return useRpcQuery({ contract: rpcContract, method: "review_get", input: { threadId } });
 }
@@ -96,11 +100,15 @@ const GROUPS: { title: string; phases: Phase[] }[] = [
   { title: "Archived", phases: ["archived"] },
 ];
 
-/** The sidebar's groups, in its order, leaving out empty ones. */
+/** The sidebar lists pending requests after the reviews ready to post. */
+export const PENDING_GROUP_INDEX = 1;
+
+/** The sidebar's review groups, in its order, leaving out empty ones. */
 export function groupReviews(reviews: readonly Review[], includeArchived: boolean) {
   return GROUPS.filter((group) => includeArchived || !group.phases.includes("archived"))
-    .map((group) => ({
+    .map((group, index) => ({
       title: group.title,
+      index,
       reviews: reviews.filter((review) => group.phases.includes(reviewPhase(review))),
     }))
     .filter((group) => group.reviews.length > 0);

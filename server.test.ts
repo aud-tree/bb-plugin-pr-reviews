@@ -2,8 +2,186 @@ import assert from "node:assert/strict";
 import { afterEach, beforeEach, describe, it } from "node:test";
 import { createFakePluginHost, type FakePluginHost } from "@get-bb/plugin-sdk/testing";
 import plugin from "./server.ts";
+import type { PullRequest } from "./shared.ts";
 
 type Thread = { archived: boolean } | "deleted";
+
+describe("pending review requests", () => {
+  let fake: FakePluginHost;
+  let threads: Map<string, Thread>;
+  let requested: PullRequest[];
+
+  const pr = (number: number): PullRequest => ({
+    repo: "intellum/exceed",
+    number,
+    author: "someone",
+    title: `PR ${number}`,
+    url: `https://github.com/intellum/exceed/pull/${number}`,
+    isDraft: false,
+  });
+
+  beforeEach(async () => {
+    threads = new Map();
+    requested = [];
+    fake = createFakePluginHost({
+      pluginId: "pr-reviews",
+      sdk: {
+        system: { config: () => ({ primaryHostId: "host_1" }) },
+        projects: {
+          list: () => [
+            {
+              id: "proj_1",
+              name: "exceed",
+              gitRemoteUrl: "git@github.com:intellum/exceed.git",
+              sources: [{ hostId: "host_1", path: "/code/exceed", isDefault: true }],
+            },
+          ],
+        },
+        threadSections: {
+          list: () => [],
+          create: () => ({ id: "sec_1" }),
+        },
+        threads: {
+          spawn: () => {
+            const id = `thr_${threads.size + 1}`;
+            threads.set(id, { archived: false });
+            return { id };
+          },
+          get: ({ threadId }) => {
+            const thread = threads.get(threadId);
+            if (thread === undefined || thread === "deleted") throw new Error(`thread ${threadId} not found`);
+            return { deletedAt: null, archivedAt: thread.archived ? 1 : null, runtime: { displayStatus: "idle" } };
+          },
+        },
+      },
+      experimental_callHostRpc: ({ method, input }) => {
+        if (method === "searchRequestedPrs") return { prs: requested };
+        if (method === "pullRequestStates") {
+          const { prs } = input as { prs: { repo: string; number: number }[] };
+          return { states: prs.map((entry) => ({ ...entry, state: "open", error: null })) };
+        }
+        throw new Error(`unexpected host call ${method}`);
+      },
+    });
+    await plugin(fake.bb);
+  });
+
+  afterEach(() => fake.harness.dispose());
+
+  const setConfig = (config: Record<string, unknown>) => fake.bb.storage.kv.set("config", config);
+  const check = () => fake.harness.callRpc("poll_run", { dryRun: false }) as Promise<{ outcome: string; lines: string[] }>;
+  const pendingKeys = async () => {
+    const { requests } = (await fake.harness.callRpc("pending_list", null)) as { requests: { prKey: string }[] };
+    return requests.map((request) => request.prKey).sort();
+  };
+  const reviewIds = async () => {
+    const { reviews } = (await fake.harness.callRpc("reviews_list", null)) as { reviews: { threadId: string }[] };
+    return reviews.map((review) => review.threadId).sort();
+  };
+  const spawnCalls = () => fake.harness.sdk.callsTo("threads.spawn").map(([args]) => args);
+
+  it("lists new requests as pending without starting them, and drops ones no longer requested", async () => {
+    await setConfig({ autoStart: false });
+    requested = [pr(1), pr(2)];
+
+    const first = await check();
+
+    assert.equal(first.outcome, "ok");
+    assert.deepEqual(first.lines, [
+      "Listed intellum/exceed#1 as pending (someone: PR 1).",
+      "Listed intellum/exceed#2 as pending (someone: PR 2).",
+    ]);
+    assert.deepEqual(spawnCalls(), []);
+    assert.deepEqual(await pendingKeys(), ["intellum/exceed#1", "intellum/exceed#2"]);
+
+    requested = [pr(2)];
+    const second = await check();
+
+    assert.deepEqual(second.lines, ["Checked 1 review request(s); nothing new to list."]);
+    assert.deepEqual(await pendingKeys(), ["intellum/exceed#2"]);
+  });
+
+  it("lists requests as pending during quiet hours", async () => {
+    await setConfig({ autoStart: false, quietDays: [0, 1, 2, 3, 4, 5, 6] });
+    requested = [pr(1)];
+
+    assert.equal((await check()).outcome, "ok");
+
+    assert.deepEqual(await pendingKeys(), ["intellum/exceed#1"]);
+  });
+
+  it("starts a pending request's review thread and takes it off Pending", async () => {
+    await setConfig({ autoStart: false });
+    requested = [pr(1)];
+    await check();
+
+    assert.deepEqual(await fake.harness.callRpc("pending_start", { prKey: "intellum/exceed#1" }), { threadId: "thr_1" });
+
+    const [spawned] = spawnCalls() as Record<string, unknown>[];
+    assert.equal(spawned.projectId, "proj_1");
+    assert.equal(spawned.sectionId, "sec_1");
+    assert.equal(spawned.prompt, "/code-review xhigh 1");
+    assert.deepEqual(spawned.environment, {
+      type: "provider",
+      environmentProviderId: "pr-review-worktree",
+      inputs: { repo: "intellum/exceed", number: 1, worktreeScript: null },
+      machine: { type: "existing", hostId: "host_1" },
+    });
+    assert.deepEqual(await pendingKeys(), []);
+    assert.deepEqual(await reviewIds(), ["thr_1"]);
+
+    // The live review keeps the next check from listing the request again.
+    await check();
+    assert.deepEqual(await pendingKeys(), []);
+    await assert.rejects(
+      fake.harness.callRpc("pending_start", { prKey: "intellum/exceed#1" }),
+      /no longer pending/u,
+    );
+    assert.equal(spawnCalls().length, 1);
+  });
+
+  it("starts the pending requests and empties Pending once reviews start automatically", async () => {
+    await setConfig({ autoStart: false });
+    requested = [pr(1)];
+    await check();
+
+    await setConfig({ autoStart: true });
+    const report = await check();
+
+    assert.deepEqual(report.lines, ["Started a review of intellum/exceed#1 in thread thr_1."]);
+    assert.deepEqual(await pendingKeys(), []);
+    assert.deepEqual(await reviewIds(), ["thr_1"]);
+  });
+
+  it("reads a config saved with the setting's earlier name, enabled", async () => {
+    await setConfig({ enabled: true });
+
+    const config = (await fake.harness.callRpc("config_get", null)) as Record<string, unknown>;
+
+    assert.equal(config.autoStart, true);
+    assert.equal("enabled" in config, false);
+  });
+
+  it("starts a pending request from the CLI", async () => {
+    await setConfig({ autoStart: false });
+    requested = [pr(1)];
+    await check();
+
+    assert.deepEqual(await fake.harness.runCli(["pending"]), {
+      exitCode: 0,
+      stdout: "intellum/exceed#1  someone  PR 1\n",
+      stderr: "",
+    });
+    assert.deepEqual(await fake.harness.runCli(["start", "intellum/exceed#1"]), {
+      exitCode: 0,
+      stdout: "Started a review of intellum/exceed#1 in thread thr_1.\n",
+      stderr: "",
+    });
+    const again = await fake.harness.runCli(["start", "intellum/exceed#1"]);
+    assert.equal(again.exitCode, 1);
+    assert.match(again.stderr, /no longer pending/u);
+  });
+});
 
 describe("deleting reviews", () => {
   let fake: FakePluginHost;

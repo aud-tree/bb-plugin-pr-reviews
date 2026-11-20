@@ -1,30 +1,34 @@
 ---
 name: pr-reviews
-description: Check the PR Reviews watcher, run a check for review requests now, list or delete review threads, or read and change its configuration with `bb pr-reviews`. In a PR review thread, record the proposed review with the pr_review_* tools.
+description: Check the PR Reviews watcher, run a check for review requests now, list or start pending review requests, list or delete review threads, or read and change its configuration with `bb pr-reviews`. In a PR review thread, record the proposed review with the pr_review_* tools.
 ---
 
 # PR Reviews
 
-The PR Reviews plugin checks GitHub every 10 minutes for open pull requests that request the user's review. For each one without a live review thread, it creates a worktree at the PR's head and starts a review thread in it, filed under the "PR Reviews" section. The user reads the proposed review on the PR Reviews page or in the thread's "PR review" side-panel tab, approves, edits or removes each part, and posts it from there.
+The PR Reviews plugin checks GitHub every 10 minutes for open pull requests that request the user's review. For each one without a live review thread, it creates a worktree at the PR's head and starts a review thread in it, filed under the "PR Reviews" section, when `autoStart` is on; when it is off, the request waits under Pending on the PR Reviews page until the user starts it there or with `bb pr-reviews start`. The user reads the proposed review on the PR Reviews page or in the thread's "PR review" side-panel tab, approves, edits or removes each part, and posts it from there.
 
 ## Commands
 
-- `bb pr-reviews status [--json]`: whether the watcher is on, whether quiet hours apply now, and the last check.
-- `bb pr-reviews poll [--dry-run] [--json]`: check now. `--dry-run` prints what would start and starts nothing; it also runs while the watcher is off or quiet.
+- `bb pr-reviews status [--json]`: whether reviews start automatically, whether quiet hours apply now, and the last check.
+- `bb pr-reviews poll [--dry-run] [--json]`: check now. `--dry-run` prints what would start or be listed as pending, changes nothing, and also runs in quiet hours.
+- `bb pr-reviews pending [--json]`: the review requests waiting to be started.
+- `bb pr-reviews start <owner/name#number> [--json]`: start a pending request's review thread, as an automatic start would. Ask the user before starting one.
 - `bb pr-reviews list [--json]`: review threads, their state, and how much of each draft is approved.
 - `bb pr-reviews delete <threadId> [--json]` / `bb pr-reviews delete --archived [--json]`: permanently delete one archived review, or every archived one, with its thread; the conversation can't be recovered. A review that isn't archived is refused. Ask the user before deleting.
 - `bb pr-reviews config show`: the configuration as JSON.
-- `bb pr-reviews config set --value '<json>'`: merge top-level keys into the configuration, e.g. `--value '{"enabled":true}'`. Ask the user before turning the watcher on or changing who or what it reviews.
+- `bb pr-reviews config set --value '<json>'`: merge top-level keys into the configuration, e.g. `--value '{"autoStart":true}'`. Ask the user before turning automatic starts on or changing who or what it reviews.
 
-Configuration keys: `enabled`, `authors` (GitHub logins; empty means anyone), `repos` (entries of `{repo, projectId, worktreeScript, prompt, execution}`, overrides null to inherit; empty list means any repository), `includeTeamRequests`, `quietHours` (`{enabled, start, end}` as HH:MM, an end before the start spans midnight), `quietDays` (0 = Sunday), `worktreeScript` ("" for a plain `git worktree`), `prompt` (with `{number}`, `{repo}`, `{url}`), `execution` (`{providerId, model, reasoningLevel}`), `permissionMode`, `commentPrefix`.
+Configuration keys: `autoStart` (start a review thread for each new request; when false, requests wait as pending), `authors` (GitHub logins; empty means anyone), `repos` (entries of `{repo, projectId, worktreeScript, prompt, execution}`, overrides null to inherit; empty list means any repository), `includeTeamRequests`, `quietHours` (`{enabled, start, end}` as HH:MM, an end before the start spans midnight), `quietDays` (0 = Sunday), `worktreeScript` ("" for a plain `git worktree`), `prompt` (with `{number}`, `{repo}`, `{url}`), `execution` (`{providerId, model, reasoningLevel}`), `permissionMode`, `commentPrefix`.
 
 ## Behavior worth knowing
 
-- A PR is skipped while it has an unarchived review thread. Archiving the thread (the Archive button on its review, or bb's thread menu) removes its worktree about five minutes later, and a PR that still requests review then gets a new thread on the next check.
-- Each check, while the watcher is on and including quiet hours, archives the idle review threads whose PR was merged or closed. A thread mid-turn waits for a later check.
+- A PR is skipped while it has an unarchived review thread. Archiving the thread (the Archive button on its review, or bb's thread menu) removes its worktree about five minutes later, and a PR that still requests review then gets a new thread, or goes back to Pending, on the next check.
+- Quiet hours and quiet days only hold back automatic starts. With `autoStart` off, checks list new requests as pending at any hour, and a pending request can be started at any time.
+- A request leaves Pending when its review starts, when it no longer requests review, or when a check runs with `autoStart` on, which starts it.
+- Each check, including quiet hours, archives the idle review threads whose PR was merged or closed. A thread mid-turn waits for a later check.
 - Each repository needs a bb project for its checkout, matched by the project's git remote unless the repository's entry names one.
 - A worktree script is called as `<script> new review-<n> --detach <ref>` from the checkout, must create `<checkout>-review-<n>` beside it, and is called as `<script> remove <path> --force` on cleanup.
-- A PR whose start failed is retried an hour later.
+- With `autoStart` on, a PR whose start failed is retried an hour later.
 
 ## In a review thread
 

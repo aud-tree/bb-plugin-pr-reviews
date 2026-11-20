@@ -14,6 +14,7 @@ import { hostContract } from "./host-contract.js";
 import {
   rpcContract,
   TAGS,
+  type PendingRequest,
   type PollReport,
   type Review,
   type ThreadState,
@@ -135,6 +136,11 @@ export default async function plugin(bb: BbPluginApi) {
       data TEXT NOT NULL
     )`,
     `CREATE INDEX IF NOT EXISTS reviews_pr_key ON reviews (pr_key)`,
+    `CREATE TABLE IF NOT EXISTS pending (
+      pr_key TEXT PRIMARY KEY,
+      seen_at INTEGER NOT NULL,
+      data TEXT NOT NULL
+    )`,
   ]);
   const selectReview = db.prepare("SELECT data FROM reviews WHERE thread_id = ?");
   const selectReviews = db.prepare("SELECT data FROM reviews ORDER BY created_at DESC");
@@ -144,6 +150,13 @@ export default async function plugin(bb: BbPluginApi) {
      ON CONFLICT (thread_id) DO UPDATE SET data = excluded.data`,
   );
   const deleteReviewRow = db.prepare("DELETE FROM reviews WHERE thread_id = ?");
+  const selectPending = db.prepare("SELECT data FROM pending WHERE pr_key = ?");
+  const selectAllPending = db.prepare("SELECT data FROM pending ORDER BY seen_at DESC");
+  const upsertPending = db.prepare(
+    `INSERT INTO pending (pr_key, seen_at, data) VALUES (@prKey, @seenAt, @data)
+     ON CONFLICT (pr_key) DO UPDATE SET data = excluded.data`,
+  );
+  const deletePendingRow = db.prepare("DELETE FROM pending WHERE pr_key = ?");
 
   const host = bb.hosts.experimental_client({ contract: hostContract });
 
@@ -171,6 +184,18 @@ export default async function plugin(bb: BbPluginApi) {
   function reviewsForPr(key: string): StoredReview[] {
     return selectReviewsForPr.all(key).map((row) => parseRow(row) as StoredReview);
   }
+  function getPending(key: string): PendingRequest | null {
+    const row = selectPending.get(key) as { data: string } | undefined;
+    return row === undefined ? null : (JSON.parse(row.data) as PendingRequest);
+  }
+  function allPending(): PendingRequest[] {
+    return (selectAllPending.all() as { data: string }[]).map((row) => JSON.parse(row.data) as PendingRequest);
+  }
+  /** Keeps the time a check first listed the request, and refreshes its title and author. */
+  function putPending(pr: PullRequest, seenAt: number): void {
+    const request: PendingRequest = { ...pr, prKey: prKey(pr), seenAt };
+    upsertPending.run({ prKey: request.prKey, seenAt, data: JSON.stringify(request) });
+  }
   /** Read-modify-write with no await in between, so agent and UI writes never interleave. */
   function mutateReview(
     threadId: string,
@@ -186,8 +211,10 @@ export default async function plugin(bb: BbPluginApi) {
   }
 
   async function loadConfig(): Promise<Config> {
-    const stored = await bb.storage.kv.get<unknown>("config");
-    const parsed = configSchema.safeParse({ ...DEFAULT_CONFIG, ...(stored as object | null) });
+    const { enabled, ...stored } = (await bb.storage.kv.get<Record<string, unknown>>("config")) ?? {};
+    // `enabled` is autoStart's earlier name, still in configs saved before the rename.
+    const legacy = typeof enabled === "boolean" ? { autoStart: enabled } : {};
+    const parsed = configSchema.safeParse({ ...DEFAULT_CONFIG, ...legacy, ...stored });
     return parsed.success ? parsed.data : DEFAULT_CONFIG;
   }
 
@@ -412,50 +439,86 @@ export default async function plugin(bb: BbPluginApi) {
     }
   }
 
+  /** PRs whose thread is being spawned and has no review row yet, so a check and a manual start can't both start one. */
+  const starting = new Set<string>();
+
   async function startReview(pr: PullRequest, config: Config, target: Target): Promise<string> {
     const entry = config.repos.find((candidate) => candidate.repo.toLowerCase() === pr.repo.toLowerCase());
     const execution = entry?.execution ?? config.execution;
     const script = (entry?.worktreeScript ?? config.worktreeScript).trim();
     const key = prKey(pr);
-    const thread = await bb.sdk.threads.spawn({
-      projectId: target.projectId,
-      prompt: renderPrompt(entry?.prompt ?? config.prompt, pr),
-      title: `Review ${shortRepo(pr.repo)}#${pr.number}: ${pr.title}`,
-      sectionId: await ensureSection(),
-      providerId: execution.providerId,
-      model: execution.model,
-      reasoningLevel: execution.reasoningLevel,
-      permissionMode: config.permissionMode,
-      environment: {
-        type: "provider",
-        environmentProviderId: ENV_PROVIDER_ID,
-        inputs: { repo: pr.repo, number: pr.number, worktreeScript: script === "" ? null : script },
-        machine: { type: "existing", hostId: target.hostId },
-      },
-      pluginMetadata: { kind: "pr-review", prKey: key, repo: pr.repo, number: pr.number, url: pr.url },
-    });
-    const now = Date.now();
-    putReview({
-      threadId: thread.id,
-      prKey: key,
-      repo: pr.repo,
-      number: pr.number,
-      title: pr.title,
-      author: pr.author,
-      url: pr.url,
-      projectId: target.projectId,
-      hostId: target.hostId,
-      // The environment may have recorded it already if it was quicker than this insert.
-      headSha: (await bb.storage.kv.get<string>(`head:${thread.id}`)) ?? null,
-      createdAt: now,
-      updatedAt: now,
-      draft: null,
-      event: "COMMENT",
-      posts: [],
-      archived: false,
-    });
-    bb.rpc.experimental_invalidate([TAGS.reviews]);
-    return thread.id;
+    starting.add(key);
+    let threadId: string;
+    try {
+      const thread = await bb.sdk.threads.spawn({
+        projectId: target.projectId,
+        prompt: renderPrompt(entry?.prompt ?? config.prompt, pr),
+        title: `Review ${shortRepo(pr.repo)}#${pr.number}: ${pr.title}`,
+        sectionId: await ensureSection(),
+        providerId: execution.providerId,
+        model: execution.model,
+        reasoningLevel: execution.reasoningLevel,
+        permissionMode: config.permissionMode,
+        environment: {
+          type: "provider",
+          environmentProviderId: ENV_PROVIDER_ID,
+          inputs: { repo: pr.repo, number: pr.number, worktreeScript: script === "" ? null : script },
+          machine: { type: "existing", hostId: target.hostId },
+        },
+        pluginMetadata: { kind: "pr-review", prKey: key, repo: pr.repo, number: pr.number, url: pr.url },
+      });
+      threadId = thread.id;
+      const now = Date.now();
+      putReview({
+        threadId,
+        prKey: key,
+        repo: pr.repo,
+        number: pr.number,
+        title: pr.title,
+        author: pr.author,
+        url: pr.url,
+        projectId: target.projectId,
+        hostId: target.hostId,
+        // The environment may have recorded it already if it was quicker than this insert.
+        headSha: (await bb.storage.kv.get<string>(`head:${threadId}`)) ?? null,
+        createdAt: now,
+        updatedAt: now,
+        draft: null,
+        event: "COMMENT",
+        posts: [],
+        archived: false,
+      });
+    } finally {
+      starting.delete(key);
+    }
+    deletePendingRow.run(key);
+    bb.rpc.experimental_invalidate([TAGS.reviews, TAGS.pending]);
+    return threadId;
+  }
+
+  /** Starts a pending request's review thread, as a check does while automatic starts are on. */
+  async function startPendingReview(key: string): Promise<string> {
+    const request = getPending(key);
+    if (request === null) {
+      throw new experimental_PluginRpcRefusal({ code: "not_found", message: "This review request is no longer pending" });
+    }
+    const label = `${request.repo}#${request.number}`;
+    if (starting.has(key)) {
+      throw new experimental_PluginRpcRefusal({ code: "conflict", message: `A review of ${label} is already starting` });
+    }
+    if ((await liveReview(key)) !== null) {
+      deletePendingRow.run(key);
+      bb.rpc.experimental_invalidate([TAGS.pending]);
+      throw new experimental_PluginRpcRefusal({ code: "conflict", message: `${label} already has a review thread` });
+    }
+    const config = await loadConfig();
+    const target = await resolveTarget(request.repo, config);
+    if (typeof target === "string") {
+      throw new experimental_PluginRpcRefusal({ code: "invalid", message: `Can't start a review of ${label}: ${target}` });
+    }
+    const threadId = await startReview(request, config, target);
+    bb.log.info(`Started a review of ${label} in thread ${threadId}.`);
+    return threadId;
   }
 
   let polling = false;
@@ -466,8 +529,7 @@ export default async function plugin(bb: BbPluginApi) {
     const started: string[] = [];
     const finish = async (outcome: PollReport["outcome"]): Promise<PollReport> => {
       const report: PollReport = { at, dryRun, outcome, lines, started };
-      // A run skipped because the watcher is off checked nothing, so it doesn't replace the last check.
-      if (!dryRun && outcome !== "disabled") await bb.storage.kv.set("lastPoll", report);
+      if (!dryRun) await bb.storage.kv.set("lastPoll", report);
       for (const line of lines) bb.log.info(`${dryRun ? "[dry run] " : ""}${line}`);
       return report;
     };
@@ -479,10 +541,6 @@ export default async function plugin(bb: BbPluginApi) {
     bb.rpc.experimental_invalidate([TAGS.status]);
     try {
       const config = await loadConfig();
-      if (!config.enabled && !dryRun) {
-        lines.push("The watcher is turned off.");
-        return await finish("disabled");
-      }
       const hostId = await primaryHostId();
       // Archiving starts nothing, so the sweep runs in quiet hours too.
       try {
@@ -490,7 +548,7 @@ export default async function plugin(bb: BbPluginApi) {
       } catch (error) {
         lines.push(`Could not check for merged or closed pull requests: ${errorMessage(error)}`);
       }
-      const quiet = quietReason(config, new Date(at));
+      const quiet = config.autoStart ? quietReason(config, new Date(at)) : null;
       if (quiet !== null) {
         lines.push(`No review starts during ${quiet}.`);
         if (!dryRun) return await finish("quiet");
@@ -505,6 +563,8 @@ export default async function plugin(bb: BbPluginApi) {
       const failedStarts = (await bb.storage.kv.get<Record<string, number>>("failedStarts")) ?? {};
       const skipped = new Set((await bb.storage.kv.get<string[]>("skipped")) ?? []);
       const stillSkipped = new Set<string>();
+      const pendingBefore = new Map(allPending().map((request) => [request.prKey, request]));
+      const stillPending = new Set<string>();
       let failures = 0;
       for (const pr of prs) {
         const key = prKey(pr);
@@ -513,13 +573,12 @@ export default async function plugin(bb: BbPluginApi) {
           if (dryRun) lines.push(`${label} is by ${pr.author}, who is not in Authors.`);
           continue;
         }
-        const live = await liveReview(key);
-        if (live !== null) {
+        if (starting.has(key) || (await liveReview(key)) !== null) {
           if (dryRun) lines.push(`${label} already has a review thread.`);
           continue;
         }
         const failedAt = failedStarts[key];
-        if (failedAt !== undefined && at - failedAt < RETRY_INTERVAL) {
+        if (config.autoStart && failedAt !== undefined && at - failedAt < RETRY_INTERVAL) {
           if (dryRun) lines.push(`${label} failed to start recently; it is retried an hour after the failure.`);
           continue;
         }
@@ -527,6 +586,23 @@ export default async function plugin(bb: BbPluginApi) {
         if (typeof target === "string") {
           stillSkipped.add(key);
           if (dryRun || !skipped.has(key)) lines.push(`Skipped ${label}: ${target}.`);
+          continue;
+        }
+        if (!config.autoStart) {
+          stillPending.add(key);
+          const previous = pendingBefore.get(key);
+          if (dryRun) {
+            lines.push(
+              previous === undefined
+                ? `Would list ${label} as pending (${pr.author}: ${pr.title}).`
+                : `${label} is pending; start it from the PR Reviews page.`,
+            );
+            continue;
+          }
+          // A manual start can land while this check awaits; no await separates this re-check from the write.
+          if (starting.has(key) || reviewsForPr(key).some((review) => !review.archived)) continue;
+          putPending(pr, previous?.seenAt ?? at);
+          if (previous === undefined) lines.push(`Listed ${label} as pending (${pr.author}: ${pr.title}).`);
           continue;
         }
         if (dryRun) {
@@ -547,10 +623,16 @@ export default async function plugin(bb: BbPluginApi) {
       if (!dryRun) {
         await bb.storage.kv.set("failedStarts", failedStarts);
         await bb.storage.kv.set("skipped", [...stillSkipped]);
+        // A request leaves Pending once it is no longer open and requesting review, or once a check handled it with
+        // automatic starts on.
+        for (const key of pendingBefore.keys()) {
+          if (!stillPending.has(key)) deletePendingRow.run(key);
+        }
+        bb.rpc.experimental_invalidate([TAGS.pending]);
       }
       if (prs.length === 0) lines.push("No open pull request requests your review.");
       else if (lines.length === linesBeforeStarts) {
-        lines.push(`Checked ${prs.length} review request(s); nothing new to start.`);
+        lines.push(`Checked ${prs.length} review request(s); nothing new to ${config.autoStart ? "start" : "list"}.`);
       }
       return await finish(failures > 0 ? "error" : quiet !== null ? "quiet" : "ok");
     } catch (error) {
@@ -574,13 +656,11 @@ export default async function plugin(bb: BbPluginApi) {
   async function watcherStatus() {
     const config = await loadConfig();
     const now = new Date();
-    const lastPoll = (await bb.storage.kv.get<PollReport>("lastPoll")) ?? null;
     return {
-      enabled: config.enabled,
-      quietReason: quietReason(config, now),
-      nextPollAt: config.enabled ? nextScheduledPoll(now) : null,
-      // A run skipped while the watcher was off checked nothing.
-      lastPoll: lastPoll?.outcome === "disabled" ? null : lastPoll,
+      autoStart: config.autoStart,
+      quietReason: config.autoStart ? quietReason(config, now) : null,
+      nextPollAt: nextScheduledPoll(now),
+      lastPoll: (await bb.storage.kv.get<PollReport>("lastPoll")) ?? null,
       polling,
     };
   }
@@ -922,6 +1002,8 @@ export default async function plugin(bb: BbPluginApi) {
     reviews_list: async () => ({
       reviews: await Promise.all(allReviews().map((review) => toReview(review))),
     }),
+    pending_list: () => ({ requests: allPending() }),
+    pending_start: async ({ prKey: key }) => ({ threadId: await startPendingReview(key) }),
     review_get: async ({ threadId }) => {
       const review = getReview(threadId);
       return { review: review === null ? null : await toReview(review) };
@@ -1016,24 +1098,24 @@ export default async function plugin(bb: BbPluginApi) {
       summary: "Inspect the PR Reviews watcher and run a check now",
       commands: {
         status: cliCommand({
-          summary: "Show whether the watcher is on, quiet hours, and the last check",
+          summary: "Show whether reviews start automatically, quiet hours, and the last check",
           options: { json: { type: "boolean", description: "Print JSON" } },
           async run({ options }) {
             const status = await watcherStatus();
             if (options.json) return { exitCode: 0, stdout: `${JSON.stringify(status, null, 2)}\n` };
             const lines = [
-              `Watcher: ${status.enabled ? "on" : "off"}`,
-              `Now: ${status.quietReason ?? "reviews may start"}`,
-              `Next check: ${status.nextPollAt === null ? "none while the watcher is off" : new Date(status.nextPollAt).toLocaleTimeString()}`,
+              `Automatic starts: ${status.autoStart ? "on" : "off; new requests wait as pending until you start them"}`,
+              ...(status.autoStart ? [`Now: ${status.quietReason ?? "reviews may start"}`] : []),
+              `Next check: ${new Date(status.nextPollAt).toLocaleTimeString()}`,
               `Last check: ${status.lastPoll ? formatReport(status.lastPoll) : "never"}`,
             ];
             return { exitCode: 0, stdout: `${lines.join("\n")}\n` };
           },
         }),
         poll: cliCommand({
-          summary: "Check GitHub for review requests now (--dry-run starts nothing)",
+          summary: "Check GitHub for review requests now (--dry-run starts and lists nothing)",
           options: {
-            "dry-run": { type: "boolean", description: "Print what would start without starting it" },
+            "dry-run": { type: "boolean", description: "Print what would start or be listed without doing it" },
             json: { type: "boolean", description: "Print JSON" },
           },
           async run({ options }) {
@@ -1057,6 +1139,40 @@ export default async function plugin(bb: BbPluginApi) {
               return `${review.repo}#${review.number}  ${review.threadState}  ${counts}  ${review.threadId}  ${review.title}`;
             });
             return { exitCode: 0, stdout: `${lines.join("\n")}\n` };
+          },
+        }),
+        pending: cliCommand({
+          summary: "List the review requests waiting to be started",
+          options: { json: { type: "boolean", description: "Print JSON" } },
+          async run({ options }) {
+            const requests = allPending();
+            if (options.json) return { exitCode: 0, stdout: `${JSON.stringify(requests, null, 2)}\n` };
+            if (requests.length === 0) return { exitCode: 0, stdout: "No pending review requests.\n" };
+            const lines = requests.map((request) => `${request.repo}#${request.number}  ${request.author}  ${request.title}`);
+            return { exitCode: 0, stdout: `${lines.join("\n")}\n` };
+          },
+        }),
+        start: cliCommand({
+          summary: "Start the review thread of a pending request",
+          positionals: [
+            { name: "pr", required: true, description: "The pull request as owner/name#number, from `bb pr-reviews pending`" },
+          ],
+          options: { json: { type: "boolean", description: "Print JSON" } },
+          async run({ positionals, options }) {
+            const match = /^([^#\s]+)#(\d+)$/u.exec(positionals.pr.trim());
+            if (match === null) {
+              throw new PluginCliError("Name the pull request as owner/name#number", { code: "invalid_arguments" });
+            }
+            const label = `${match[1]}#${match[2]}`;
+            let threadId: string;
+            try {
+              threadId = await startPendingReview(prKey({ repo: match[1], number: Number(match[2]) }));
+            } catch (error) {
+              if (error instanceof experimental_PluginRpcRefusal) throw new PluginCliError(error.message, { code: error.code });
+              throw error;
+            }
+            if (options.json) return { exitCode: 0, stdout: `${JSON.stringify({ threadId }, null, 2)}\n` };
+            return { exitCode: 0, stdout: `Started a review of ${label} in thread ${threadId}.\n` };
           },
         }),
         delete: cliCommand({
@@ -1109,7 +1225,7 @@ export default async function plugin(bb: BbPluginApi) {
             value: {
               type: "string",
               required: true,
-              description: "A JSON object of top-level config keys, e.g. '{\"enabled\":true}'",
+              description: "A JSON object of top-level config keys, e.g. '{\"autoStart\":true}'",
             },
           },
           async run({ options }) {

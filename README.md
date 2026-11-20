@@ -36,12 +36,19 @@ bb plugin install .        # once; then `bb plugin dev` rebuilds and reloads on 
 
 ## Behavior
 
+- With `autoStart` on, each check starts a review thread for every new request,
+  outside quiet hours and quiet days. With it off, each check lists new requests
+  under Pending, at any hour, and the page's Start button (or
+  `bb pr-reviews start`) starts one the same way. A request leaves Pending when
+  its review starts, when it no longer requests review, or when a check runs
+  with `autoStart` on.
 - A PR is skipped while it has an unarchived review thread. Archiving the
   thread (the review page's Archive button, or bb's thread menu) retires its
   environment: bb calls the provider's `remove` after a five-minute grace,
   which force-removes the worktree (through the worktree script when one was
   used, falling back to `git worktree remove --force` if the script fails). A
-  PR still requesting review gets a new thread on the next check.
+  PR still requesting review gets a new thread, or goes back to Pending, on the
+  next check.
 - Each check archives the idle review threads whose PR was merged or closed,
   in quiet hours too; a thread mid-turn waits for a later check.
 - Deleting a review permanently deletes its thread, which removes the worktree

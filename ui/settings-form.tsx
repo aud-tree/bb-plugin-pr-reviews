@@ -248,9 +248,9 @@ export function SettingsForm() {
     <div className="space-y-4">
       <Section
         title="Watcher"
-        description="Every 10 minutes, starts a review thread for each open pull request that requests your review and has no review thread yet."
+        description="Every 10 minutes, checks for open pull requests that request your review and have no review thread yet. Each one gets a review thread when reviews start automatically; otherwise it waits under Pending until you start it."
       >
-        <Toggle checked={draft.enabled} onChange={(enabled) => set({ enabled })} label="Start reviews automatically" />
+        <Toggle checked={draft.autoStart} onChange={(autoStart) => set({ autoStart })} label="Start reviews automatically" />
         <Field label="Authors" hint="GitHub logins, separated by commas. Leave empty to review pull requests from anyone.">
           <Input
             value={authorsText}
@@ -309,7 +309,7 @@ export function SettingsForm() {
 
       <Section
         title="Quiet hours"
-        description="No review starts during quiet hours or on quiet days; requests that arrive then start at the first check afterwards."
+        description="No review starts automatically during quiet hours or on quiet days; requests that arrive then start at the first check afterwards."
       >
         <Toggle
           checked={draft.quietHours.enabled}

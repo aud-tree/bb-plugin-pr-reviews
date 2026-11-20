@@ -7,6 +7,7 @@ import {
   draftSchema,
   ITEM_STATUSES,
   prFileSchema,
+  prSchema,
   REVIEW_EVENTS,
 } from "./shared.js";
 
@@ -14,6 +15,7 @@ export const TAGS = {
   config: "config",
   status: "status",
   reviews: "reviews",
+  pending: "pending",
   review: (threadId: string) => `review:${threadId}`,
   files: (threadId: string) => `files:${threadId}`,
 } as const;
@@ -56,20 +58,28 @@ export const reviewSchema = z.object({
 });
 export type Review = z.infer<typeof reviewSchema>;
 
+/** A review request with no review thread, waiting for the user to start one while automatic starts are off. */
+export const pendingRequestSchema = prSchema.extend({
+  prKey: z.string(),
+  /** When a check first listed it. */
+  seenAt: z.number(),
+});
+export type PendingRequest = z.infer<typeof pendingRequestSchema>;
+
 export const pollReportSchema = z.object({
   at: z.number(),
   dryRun: z.boolean(),
-  outcome: z.enum(["ok", "error", "quiet", "disabled"]),
+  outcome: z.enum(["ok", "error", "quiet"]),
   lines: z.array(z.string()),
   started: z.array(z.string()),
 });
 export type PollReport = z.infer<typeof pollReportSchema>;
 
 export const statusSchema = z.object({
-  enabled: z.boolean(),
+  autoStart: z.boolean(),
+  /** Why automatic starts wait right now; null when they don't, or are off. */
   quietReason: z.string().nullable(),
-  /** When the schedule next checks; null while the watcher is off. */
-  nextPollAt: z.number().nullable(),
+  nextPollAt: z.number(),
   lastPoll: pollReportSchema.nullable(),
   polling: z.boolean(),
 });
@@ -101,6 +111,16 @@ export const rpcContract = defineRpcContract({
     input: z.null(),
     output: z.object({ reviews: z.array(reviewSchema) }),
     tags: () => [TAGS.reviews],
+  },
+  pending_list: {
+    input: z.null(),
+    output: z.object({ requests: z.array(pendingRequestSchema) }),
+    tags: () => [TAGS.pending],
+  },
+  /** Starts the review thread of a pending request, as a check does while automatic starts are on. */
+  pending_start: {
+    input: z.object({ prKey: z.string().min(1) }).strict(),
+    output: z.object({ threadId: z.string() }),
   },
   review_get: {
     input: threadIdInput,

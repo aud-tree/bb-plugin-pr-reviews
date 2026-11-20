@@ -18,6 +18,7 @@ import {
   reviewPhase,
   SETTINGS_SUBPATH,
   threadIdFromSubPath,
+  usePending,
   useReviews,
 } from "./ui/data.js";
 import { OverviewPage, ReviewsSidebar } from "./ui/pages.js";
@@ -131,10 +132,16 @@ function useIsReviewThread({ threadId }: { threadId: string }): boolean {
   return data?.reviews.some((review) => review.threadId === threadId) ?? false;
 }
 
-function useReadyBadge() {
+function useAttentionBadge() {
   const { data } = useReviews();
-  const count = (data?.reviews ?? []).filter((review) => reviewPhase(review) === "ready").length;
-  return count === 0 ? null : { count, label: `${count} review${count === 1 ? "" : "s"} ready to post` };
+  const pending = usePending();
+  const ready = (data?.reviews ?? []).filter((review) => reviewPhase(review) === "ready").length;
+  const waiting = pending.data?.requests.length ?? 0;
+  const parts = [
+    ready > 0 ? `${ready} review${ready === 1 ? "" : "s"} ready to post` : null,
+    waiting > 0 ? `${waiting} pending review request${waiting === 1 ? "" : "s"}` : null,
+  ].filter((part) => part !== null);
+  return parts.length === 0 ? null : { count: ready + waiting, label: parts.join(", ") };
 }
 
 /** These worktrees only come from the watcher, so the New Thread picker can't submit one. */
@@ -153,7 +160,7 @@ export default definePluginApp((app) => {
     path: PANEL_PATH,
     component: ReviewsPage,
     experimental_sidebar: ReviewsSidebar,
-    experimental_useBadge: useReadyBadge,
+    experimental_useBadge: useAttentionBadge,
   });
   app.slots.experimental_tab({
     ...PAGE_DIFF_TAB,
