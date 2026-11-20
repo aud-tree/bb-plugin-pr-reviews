@@ -244,11 +244,8 @@ function WatcherStatus() {
       {data === undefined ? null : (
         <p className="text-xs text-muted-foreground">
           Next check at {new Date(data.nextPollAt).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })}.
-          {data.autoStart
-            ? data.quietReason
-              ? ` No review starts now: ${data.quietReason}.`
-              : ""
-            : " Reviews don't start automatically; new requests wait under Pending until you start them."}
+          {data.quietReason ? ` Checks don't search for review requests now: ${data.quietReason}. Check now still does.` : ""}
+          {data.autoStart ? "" : " Reviews don't start automatically; new requests wait under Pending until you start them."}
         </p>
       )}
       {data?.lastPoll ? <ReportLines report={data.lastPoll} /> : <p className="text-xs text-muted-foreground">No check has run yet.</p>}

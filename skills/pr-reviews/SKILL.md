@@ -10,7 +10,7 @@ The PR Reviews plugin checks GitHub every 10 minutes for open pull requests that
 ## Commands
 
 - `bb pr-reviews status [--json]`: whether reviews start automatically, whether quiet hours apply now, and the last check.
-- `bb pr-reviews poll [--dry-run] [--json]`: check now. `--dry-run` prints what would start or be listed as pending, changes nothing, and also runs in quiet hours.
+- `bb pr-reviews poll [--dry-run] [--json]`: check now, like the page's Check now button: it searches in quiet hours too, listing what it finds as pending rather than starting it. `--dry-run` prints what would start or be listed as pending and changes nothing; in quiet hours it searches nothing.
 - `bb pr-reviews pending [--dismissed] [--json]`: the review requests waiting to be started, or with `--dismissed` the dismissed ones.
 - `bb pr-reviews start <owner/name#number> [--json]`: start a pending request's review thread, as an automatic start would. Ask the user before starting one.
 - `bb pr-reviews dismiss <owner/name#number>`: take a pending request off Pending. Checks skip it, automatic starts included, until it no longer requests review. Ask the user before dismissing one.
@@ -25,9 +25,9 @@ Configuration keys: `autoStart` (start a review thread for each new request; whe
 ## Behavior worth knowing
 
 - A PR is skipped while it has an unarchived review thread. Archiving the thread (the Archive button on its review, or bb's thread menu) removes its worktree about five minutes later, and a PR that still requests review then gets a new thread, or goes back to Pending, on the next check.
-- Quiet hours and quiet days only hold back automatic starts. With `autoStart` off, checks list new requests as pending at any hour, and a pending request can be started at any time.
+- During quiet hours and quiet days, scheduled checks don't search for review requests at all, whatever `autoStart` says; only Check now (or `bb pr-reviews poll`) does, and it lists new requests as pending instead of starting them. A pending request can be started at any time.
 - A request leaves Pending when its review starts, when it is dismissed, when it no longer requests review, or when a check runs with `autoStart` on, which starts it.
-- A dismissed request is forgotten, not just hidden, at the first check after its PR is merged or closed or stops requesting review.
+- A dismissed request is forgotten, not just hidden, at the first search after its PR is merged or closed or stops requesting review; in quiet hours that is the first check after they end.
 - Each check, including quiet hours, archives the idle review threads whose PR was merged or closed. A thread mid-turn waits for a later check.
 - Each repository needs a bb project for its checkout, matched by the project's git remote unless the repository's entry names one.
 - A worktree script is called as `<script> new review-<n> --detach <ref>` from the checkout, must create `<checkout>-review-<n>` beside it, and is called as `<script> remove <path> --force` on cleanup.

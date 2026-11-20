@@ -36,12 +36,14 @@ bb plugin install .        # once; then `bb plugin dev` rebuilds and reloads on 
 
 ## Behavior
 
-- With `autoStart` on, each check starts a review thread for every new request,
-  outside quiet hours and quiet days. With it off, each check lists new requests
-  under Pending, at any hour, and the page's Start button (or
-  `bb pr-reviews start`) starts one the same way. A request leaves Pending when
-  its review starts, when it no longer requests review, or when a check runs
-  with `autoStart` on.
+- No scheduled check searches for review requests during quiet hours or on
+  quiet days; Check now (or `bb pr-reviews poll`) is the one exception, and it
+  lists what it finds under Pending instead of starting it.
+- With `autoStart` on, each check starts a review thread for every new request.
+  With it off, each check lists new requests under Pending, and the page's
+  Start button (or `bb pr-reviews start`) starts one the same way. A request
+  leaves Pending when its review starts, when it no longer requests review, or
+  when a check runs with `autoStart` on.
 - Dismissing a pending request (the page's Dismiss button, or
   `bb pr-reviews dismiss`) keeps it out of Pending and out of automatic starts
   until it no longer requests review. Undo, or the sidebar's "Show dismissed"

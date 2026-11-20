@@ -309,7 +309,7 @@ export function SettingsForm() {
 
       <Section
         title="Quiet hours"
-        description="No review starts automatically during quiet hours or on quiet days; requests that arrive then start at the first check afterwards."
+        description="Checks don't search for review requests during quiet hours or on quiet days, so requests that arrive then are picked up at the first check afterwards. Check now still searches, and lists what it finds under Pending."
       >
         <Toggle
           checked={draft.quietHours.enabled}

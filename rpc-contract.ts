@@ -82,7 +82,7 @@ export type PollReport = z.infer<typeof pollReportSchema>;
 
 export const statusSchema = z.object({
   autoStart: z.boolean(),
-  /** Why automatic starts wait right now; null when they don't, or are off. */
+  /** Why scheduled checks don't search for review requests right now; null outside quiet hours and quiet days. */
   quietReason: z.string().nullable(),
   nextPollAt: z.number(),
   lastPoll: pollReportSchema.nullable(),

@@ -575,7 +575,11 @@ export default async function plugin(bb: BbPluginApi) {
 
   let polling = false;
 
-  async function poll(dryRun: boolean): Promise<PollReport> {
+  /** Only "now", the user's Check now, searches during quiet hours. */
+  type CheckKind = "scheduled" | "now" | "dry-run";
+
+  async function poll(kind: CheckKind): Promise<PollReport> {
+    const dryRun = kind === "dry-run";
     const at = Date.now();
     const lines: string[] = [];
     const started: string[] = [];
@@ -600,11 +604,13 @@ export default async function plugin(bb: BbPluginApi) {
       } catch (error) {
         lines.push(`Could not check for merged or closed pull requests: ${errorMessage(error)}`);
       }
-      const quiet = config.autoStart ? quietReason(config, new Date(at)) : null;
-      if (quiet !== null) {
-        lines.push(`No review starts during ${quiet}.`);
-        if (!dryRun) return await finish("quiet");
+      const quiet = quietReason(config, new Date(at));
+      if (quiet !== null && kind !== "now") {
+        lines.push(`No search for review requests now: ${quiet}.`);
+        return await finish("quiet");
       }
+      const startNow = config.autoStart && quiet === null;
+      if (config.autoStart && !startNow) lines.push(`New requests wait under Pending instead of starting: ${quiet}.`);
       const linesBeforeStarts = lines.length;
       const { prs } = await host.call(
         "searchRequestedPrs",
@@ -636,7 +642,7 @@ export default async function plugin(bb: BbPluginApi) {
           continue;
         }
         const failedAt = failedStarts[key];
-        if (config.autoStart && failedAt !== undefined && at - failedAt < RETRY_INTERVAL) {
+        if (startNow && failedAt !== undefined && at - failedAt < RETRY_INTERVAL) {
           if (dryRun) lines.push(`${label} failed to start recently; it is retried an hour after the failure.`);
           continue;
         }
@@ -646,7 +652,7 @@ export default async function plugin(bb: BbPluginApi) {
           if (dryRun || !skipped.has(key)) lines.push(`Skipped ${label}: ${target}.`);
           continue;
         }
-        if (!config.autoStart) {
+        if (!startNow) {
           keptRequests.add(key);
           if (dryRun) {
             lines.push(
@@ -682,8 +688,8 @@ export default async function plugin(bb: BbPluginApi) {
       if (!dryRun) {
         await bb.storage.kv.set("failedStarts", failedStarts);
         await bb.storage.kv.set("skipped", [...stillSkipped]);
-        // A request is forgotten once it no longer requests review, or once a check with automatic starts on handled
-        // it. A dismissal lasts until the former.
+        // A request is forgotten once it no longer requests review, or once a check that starts reviews handled it.
+        // A dismissal lasts until the former.
         for (const key of requestsBefore.keys()) {
           if (!keptRequests.has(key)) deletePendingRow.run(key);
         }
@@ -691,9 +697,9 @@ export default async function plugin(bb: BbPluginApi) {
       }
       if (prs.length === 0) lines.push("No open pull request requests your review.");
       else if (lines.length === linesBeforeStarts) {
-        lines.push(`Checked ${prs.length} review request(s); nothing new to ${config.autoStart ? "start" : "list"}.`);
+        lines.push(`Checked ${prs.length} review request(s); nothing new to ${startNow ? "start" : "list"}.`);
       }
-      return await finish(failures > 0 ? "error" : quiet !== null ? "quiet" : "ok");
+      return await finish(failures > 0 ? "error" : "ok");
     } catch (error) {
       lines.push(`The check failed: ${errorMessage(error)}`);
       bb.log.error(`poll failed: ${errorMessage(error)}`);
@@ -717,7 +723,7 @@ export default async function plugin(bb: BbPluginApi) {
     const now = new Date();
     return {
       autoStart: config.autoStart,
-      quietReason: config.autoStart ? quietReason(config, now) : null,
+      quietReason: quietReason(config, now),
       nextPollAt: nextScheduledPoll(now),
       lastPoll: (await bb.storage.kv.get<PollReport>("lastPoll")) ?? null,
       polling,
@@ -725,7 +731,7 @@ export default async function plugin(bb: BbPluginApi) {
   }
 
   bb.background.schedule("poll", "*/10 * * * *", async () => {
-    const report = await poll(false);
+    const report = await poll("scheduled");
     if (report.outcome === "error") throw new Error(report.lines.join(" "));
   });
 
@@ -1057,7 +1063,7 @@ export default async function plugin(bb: BbPluginApi) {
     config_get: () => loadConfig(),
     config_save: (config) => saveConfig(config),
     status_get: () => watcherStatus(),
-    poll_run: ({ dryRun }) => poll(dryRun),
+    poll_run: ({ dryRun }) => poll(dryRun ? "dry-run" : "now"),
     reviews_list: async () => ({
       reviews: await Promise.all(allReviews().map((review) => toReview(review))),
     }),
@@ -1197,7 +1203,7 @@ export default async function plugin(bb: BbPluginApi) {
             if (options.json) return { exitCode: 0, stdout: `${JSON.stringify(status, null, 2)}\n` };
             const lines = [
               `Automatic starts: ${status.autoStart ? "on" : "off; new requests wait as pending until you start them"}`,
-              ...(status.autoStart ? [`Now: ${status.quietReason ?? "reviews may start"}`] : []),
+              `Now: ${status.quietReason === null ? "checks search for review requests" : `${status.quietReason}; only a check you run searches`}`,
               `Next check: ${new Date(status.nextPollAt).toLocaleTimeString()}`,
               `Last check: ${status.lastPoll ? formatReport(status.lastPoll) : "never"}`,
             ];
@@ -1205,13 +1211,13 @@ export default async function plugin(bb: BbPluginApi) {
           },
         }),
         poll: cliCommand({
-          summary: "Check GitHub for review requests now (--dry-run starts and lists nothing)",
+          summary: "Check GitHub for review requests now, in quiet hours too (--dry-run changes nothing and respects quiet hours)",
           options: {
             "dry-run": { type: "boolean", description: "Print what would start or be listed without doing it" },
             json: { type: "boolean", description: "Print JSON" },
           },
           async run({ options }) {
-            const report = await poll(options["dry-run"] === true);
+            const report = await poll(options["dry-run"] === true ? "dry-run" : "now");
             const stdout = options.json ? `${JSON.stringify(report, null, 2)}\n` : `${formatReport(report)}\n`;
             return { exitCode: report.outcome === "error" ? 1 : 0, stdout };
           },

@@ -111,13 +111,39 @@ describe("pending review requests", () => {
     assert.deepEqual(await pendingKeys(), ["intellum/exceed#2"]);
   });
 
-  it("lists requests as pending during quiet hours", async () => {
-    await setConfig({ autoStart: false, quietDays: [0, 1, 2, 3, 4, 5, 6] });
-    requested = [pr(1)];
+  describe("in quiet hours", () => {
+    const everyDay = [0, 1, 2, 3, 4, 5, 6];
+    const searches = () =>
+      fake.harness.experimental_hostRpcCalls.filter((call) => call.method === "searchRequestedPrs").length;
 
-    assert.equal((await check()).outcome, "ok");
+    it("searches in neither a scheduled check nor a dry run, whether or not reviews start automatically", async () => {
+      requested = [pr(1)];
+      for (const autoStart of [false, true]) {
+        await setConfig({ autoStart, quietDays: everyDay });
 
-    assert.deepEqual(await pendingKeys(), ["intellum/exceed#1"]);
+        await fake.harness.runSchedule("poll");
+        const dryRun = (await fake.harness.callRpc("poll_run", { dryRun: true })) as { outcome: string; lines: string[] };
+
+        assert.equal(dryRun.outcome, "quiet");
+        assert.match(dryRun.lines.at(-1) ?? "", /^No search for review requests now: \w+day is a quiet day\.$/u);
+      }
+      assert.equal(searches(), 0);
+      assert.deepEqual(await pendingKeys(), []);
+      assert.deepEqual(spawnCalls(), []);
+    });
+
+    it("searches on Check now, listing requests as pending even when reviews start automatically", async () => {
+      await setConfig({ autoStart: true, quietDays: everyDay });
+      requested = [pr(1)];
+
+      const report = await check();
+
+      assert.equal(report.outcome, "ok");
+      assert.equal(searches(), 1);
+      assert.match(report.lines[0], /^New requests wait under Pending instead of starting: /u);
+      assert.deepEqual(await pendingKeys(), ["intellum/exceed#1"]);
+      assert.deepEqual(spawnCalls(), []);
+    });
   });
 
   it("starts a pending request's review thread and takes it off Pending", async () => {

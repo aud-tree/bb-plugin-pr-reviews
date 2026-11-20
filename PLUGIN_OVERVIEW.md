@@ -2,15 +2,15 @@ Review the pull requests that ask for your review without leaving bb.
 
 ## What you get
 
-- Every 10 minutes, a check for open pull requests that request your review,
-  from the authors and repositories you pick.
+- Every 10 minutes outside your quiet hours and quiet days, a check for open
+  pull requests that request your review, from the authors and repositories
+  you pick. Check now looks at any hour.
 - For each new request, a worktree at the PR's head (from a plain
   `git worktree`, or your own worktree script) and a review thread in it,
-  filed under a **PR Reviews** thread section, outside your quiet hours and
-  quiet days. Turn off **Start reviews automatically** and new requests wait
-  under **Pending** instead, each with its PR's diff and buttons to start the
-  review or dismiss the request. Prompt, model and effort are set globally or
-  per repository.
+  filed under a **PR Reviews** thread section. Turn off **Start reviews
+  automatically** and new requests wait under **Pending** instead, each with
+  its PR's diff and buttons to start the review or dismiss the request.
+  Prompt, model and effort are set globally or per repository.
 - A **PR Reviews** page listing each review's proposed body and inline
   comments, with Approve, Edit and Remove on every part, a choice of Comment,
   Approve or Request changes, and a button that posts what you approved.

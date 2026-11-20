@@ -109,7 +109,7 @@ function minutes(time: string): number {
   return hours * 60 + mins;
 }
 
-/** Why no review may start automatically at `now`, or null when one may. */
+/** Why `now` is in quiet hours or on a quiet day, or null when it isn't. */
 export function quietReason(
   config: Pick<Config, "quietHours" | "quietDays">,
   now: Date,
