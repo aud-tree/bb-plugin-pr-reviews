@@ -248,7 +248,7 @@ export function SettingsForm() {
     <div className="space-y-4">
       <Section
         title="Watcher"
-        description="Every 10 minutes, checks for open pull requests that request your review and have no review thread yet. Each one gets a review thread when reviews start automatically; otherwise it waits under Pending until you start it."
+        description="Every 10 minutes, checks for open pull requests that request your review and have no review thread yet. Each one gets a review thread when reviews start automatically; otherwise it waits under Pending until you start it. Requests outside Authors or Repositories are listed under Outside filters, and only you can start them. Saving moves listed requests between the two at once."
       >
         <Toggle checked={draft.autoStart} onChange={(autoStart) => set({ autoStart })} label="Start reviews automatically" />
         <Field label="Authors" hint="GitHub logins, separated by commas. Leave empty to review pull requests from anyone.">
@@ -268,7 +268,7 @@ export function SettingsForm() {
 
       <Section
         title="Repositories"
-        description="Only pull requests in these repositories are reviewed; leave the list empty to review any repository. Each one needs a bb project for its checkout, matched by git remote unless you pick one."
+        description="Only pull requests in these repositories start or wait under Pending; the rest are listed under Outside filters. Leave the list empty to review any repository. Each one needs a bb project for its checkout, matched by git remote unless you pick one."
       >
         {draft.repos.length > 0 ? (
           <ul className="space-y-1.5">

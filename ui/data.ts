@@ -119,6 +119,8 @@ const GROUPS: { title: string; phases: Phase[] }[] = [
 
 /** The sidebar lists pending requests after the reviews ready to post. */
 export const PENDING_GROUP_INDEX = 1;
+/** It lists the requests outside the filters after the done reviews and before the archived ones. */
+export const OUTSIDE_GROUP_INDEX = 3;
 
 /** The sidebar's review groups, in its order, leaving out empty ones. */
 export function groupReviews(reviews: readonly Review[], includeArchived: boolean) {
@@ -131,7 +133,10 @@ export function groupReviews(reviews: readonly Review[], includeArchived: boolea
     .filter((group) => group.reviews.length > 0);
 }
 
-/** The page of the item the sidebar lists first, leaving out archived reviews; null when it lists nothing. */
+/**
+ * The page of the item the sidebar lists first, leaving out archived reviews and the requests outside the filters,
+ * which are there for awareness only; null when that leaves nothing.
+ */
 export function firstListedSubPath(reviews: readonly Review[], requests: readonly PendingRequest[]): string | null {
   const groups = groupReviews(reviews, false);
   const before = groups.find((group) => group.index < PENDING_GROUP_INDEX);

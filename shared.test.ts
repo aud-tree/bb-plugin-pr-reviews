@@ -6,6 +6,8 @@ import {
   buildReviewPayload,
   configSchema,
   DEFAULT_CONFIG,
+  outsideFilters,
+  outsideReason,
   postBlocker,
   quietReason,
   renderPrompt,
@@ -49,6 +51,23 @@ describe("quietReason", () => {
   });
   it("ignores disabled quiet hours", () => {
     assert.equal(quietReason({ ...config, quietHours: { ...config.quietHours, enabled: false }, quietDays: [] }, at(1, "23:00")), null);
+  });
+});
+
+describe("outsideFilters", () => {
+  const entry = (repo: string) => ({ repo, projectId: null, worktreeScript: null, prompt: null, execution: null });
+  const pr = { repo: "Intellum/Exceed", author: "Octocat" };
+  it("treats an empty filter as matching anything", () => {
+    assert.deepEqual(outsideFilters(pr, { authors: [], repos: [] }), []);
+  });
+  it("matches logins and repositories without regard to case", () => {
+    assert.deepEqual(outsideFilters(pr, { authors: ["octocat"], repos: [entry("intellum/exceed")] }), []);
+  });
+  it("names each filter the request falls outside of, and why", () => {
+    const filters = outsideFilters(pr, { authors: ["hubot"], repos: [entry("intellum/uikit")] });
+    assert.deepEqual(filters, ["authors", "repos"]);
+    assert.equal(outsideReason(pr, filters), "Octocat is not in Authors and Intellum/Exceed is not in Repositories");
+    assert.equal(outsideReason(pr, ["repos"]), "Intellum/Exceed is not in Repositories");
   });
 });
 

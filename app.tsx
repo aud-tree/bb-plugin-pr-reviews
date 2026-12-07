@@ -151,6 +151,7 @@ function useIsReviewThread({ threadId }: { threadId: string }): boolean {
   return data?.reviews.some((review) => review.threadId === threadId) ?? false;
 }
 
+/** Counts reviews ready to post and pending requests; requests outside the filters are listed for awareness only. */
 function useAttentionBadge() {
   const { data } = useReviews();
   const pending = usePending();

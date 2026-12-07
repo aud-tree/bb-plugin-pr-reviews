@@ -11,6 +11,11 @@ Review the pull requests that ask for your review without leaving bb.
   automatically** and new requests wait under **Pending** instead, each with
   its PR's diff and buttons to start the review or dismiss the request.
   Prompt, model and effort are set globally or per repository.
+- Requests from other authors or repositories listed under **Outside
+  filters**, so you know about them. They never start on their own, and they
+  add nothing to the nav badge, but each has the same Start button. Change the
+  filters and the lists re-sort as soon as you save; with automatic starts on,
+  a request the new filters take in starts right away.
 - A **PR Reviews** page listing each review's proposed body and inline
   comments, with Approve, Edit and Remove on every part, a choice of Comment,
   Approve or Request changes, and a button that posts what you approved.

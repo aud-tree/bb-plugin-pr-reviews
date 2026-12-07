@@ -10,6 +10,7 @@ describe("pending review requests", () => {
   let fake: FakePluginHost;
   let threads: Map<string, Thread>;
   let requested: PullRequest[];
+  let failSpawn: boolean;
 
   const pr = (number: number): PullRequest => ({
     repo: "intellum/exceed",
@@ -23,6 +24,7 @@ describe("pending review requests", () => {
   beforeEach(async () => {
     threads = new Map();
     requested = [];
+    failSpawn = false;
     fake = createFakePluginHost({
       pluginId: "pr-reviews",
       sdk: {
@@ -43,6 +45,7 @@ describe("pending review requests", () => {
         },
         threads: {
           spawn: () => {
+            if (failSpawn) throw new Error("bb could not spawn the thread");
             const id = `thr_${threads.size + 1}`;
             threads.set(id, { archived: false });
             return { id };
@@ -282,6 +285,27 @@ describe("pending review requests", () => {
     assert.match(again.stderr, /no longer pending/u);
   });
 
+  it("keeps a request whose automatic start failed under Pending, where it can be started", async () => {
+    await setConfig({ autoStart: true });
+    requested = [pr(1)];
+    failSpawn = true;
+
+    const report = await check();
+
+    assert.equal(report.outcome, "error");
+    assert.deepEqual(report.lines, ["Could not start a review of intellum/exceed#1: bb could not spawn the thread"]);
+    assert.deepEqual(await pendingKeys(), ["intellum/exceed#1"]);
+
+    // The next check waits out the retry interval and leaves it listed.
+    failSpawn = false;
+    await check();
+    assert.equal(spawnCalls().length, 1);
+    assert.deepEqual(await pendingKeys(), ["intellum/exceed#1"]);
+
+    assert.deepEqual(await fake.harness.callRpc("pending_start", { prKey: "intellum/exceed#1" }), { threadId: "thr_1" });
+    assert.deepEqual(await pendingKeys(), []);
+  });
+
   it("dismisses and restores a pending request from the CLI", async () => {
     await setConfig({ autoStart: false });
     requested = [pr(1)];
@@ -302,6 +326,164 @@ describe("pending review requests", () => {
     });
     assert.deepEqual(await pendingKeys(), ["intellum/exceed#1"]);
     assert.deepEqual(await dismissedKeys(), []);
+  });
+
+  describe("requests outside the filters", () => {
+    const everyDay = [0, 1, 2, 3, 4, 5, 6];
+    const exceed = { repo: "intellum/exceed", projectId: null, worktreeScript: null, prompt: null, execution: null };
+    const uikit = { ...exceed, repo: "intellum/uikit" };
+    const request = (number: number, author: string, repo = "intellum/exceed"): PullRequest => ({
+      ...pr(number),
+      author,
+      repo,
+      url: `https://github.com/${repo}/pull/${number}`,
+    });
+    const searchInputs = () =>
+      fake.harness.experimental_hostRpcCalls.filter((call) => call.method === "searchRequestedPrs").map((call) => call.input);
+    /** Pending and dismissed keys, and each outside request's key with the filters it falls outside of. */
+    const lists = async () => {
+      type Listed = { prKey: string; filters?: string[] };
+      const { requests, dismissed, outside } = (await fake.harness.callRpc("pending_list", null)) as Record<
+        "requests" | "dismissed" | "outside",
+        Listed[]
+      >;
+      const keys = (listed: Listed[]) => listed.map((entry) => entry.prKey).sort();
+      return {
+        pending: keys(requests),
+        dismissed: keys(dismissed),
+        outside: Object.fromEntries(outside.map((entry) => [entry.prKey, entry.filters])),
+      };
+    };
+    /** Saves settings the way the settings form does. */
+    const saveConfig = async (change: Record<string, unknown>) => {
+      const config = (await fake.harness.callRpc("config_get", null)) as Record<string, unknown>;
+      return fake.harness.callRpc("config_save", { ...config, ...change });
+    };
+
+    it("lists them on their own and never starts them, even when reviews start automatically", async () => {
+      await setConfig({ autoStart: true, authors: ["someone"], repos: [exceed] });
+      requested = [
+        request(1, "someone"),
+        request(2, "stranger"),
+        request(3, "someone", "intellum/uikit"),
+        request(4, "stranger", "intellum/uikit"),
+      ];
+
+      const report = await check();
+
+      assert.deepEqual(report.lines, [
+        "Started a review of intellum/exceed#1 in thread thr_1.",
+        "Listed intellum/exceed#2 under Outside filters (stranger: PR 2): stranger is not in Authors.",
+        "Listed intellum/uikit#3 under Outside filters (someone: PR 3): intellum/uikit is not in Repositories.",
+        "Listed intellum/uikit#4 under Outside filters (stranger: PR 4): stranger is not in Authors and intellum/uikit is not in Repositories.",
+      ]);
+      // The search leaves out Repositories, so requests in other repositories turn up.
+      assert.deepEqual(searchInputs(), [{ includeTeamRequests: false }]);
+      assert.deepEqual(await lists(), {
+        pending: [],
+        dismissed: [],
+        outside: { "intellum/exceed#2": ["authors"], "intellum/uikit#3": ["repos"], "intellum/uikit#4": ["authors", "repos"] },
+      });
+
+      assert.deepEqual((await check()).lines, ["Checked 4 review request(s); nothing new to start."]);
+      assert.equal(spawnCalls().length, 1);
+
+      // One that no longer requests review is forgotten.
+      requested = [request(1, "someone"), request(2, "stranger")];
+      await check();
+      assert.deepEqual(await lists(), { pending: [], dismissed: [], outside: { "intellum/exceed#2": ["authors"] } });
+    });
+
+    it("starts one on request from the page or the CLI, but doesn't dismiss one", async () => {
+      await setConfig({ autoStart: false, authors: ["someone"] });
+      requested = [request(1, "stranger"), request(2, "stranger")];
+      await check();
+
+      assert.deepEqual(await fake.harness.callRpc("pending_start", { prKey: "intellum/exceed#1" }), { threadId: "thr_1" });
+      const [spawned] = spawnCalls() as Record<string, unknown>[];
+      assert.equal(spawned.prompt, "/code-review xhigh 1");
+      assert.deepEqual(await lists(), { pending: [], dismissed: [], outside: { "intellum/exceed#2": ["authors"] } });
+
+      const files = (await fake.harness.callRpc("pending_files", { prKey: "intellum/exceed#2" })) as { headSha: string };
+      assert.equal(files.headSha, "head123");
+      await assert.rejects(fake.harness.callRpc("pending_dismiss", { prKey: "intellum/exceed#2" }), /outside your filters/u);
+
+      assert.deepEqual(await fake.harness.runCli(["pending", "--outside"]), {
+        exitCode: 0,
+        stdout: "intellum/exceed#2  stranger  PR 2  (stranger is not in Authors)\n",
+        stderr: "",
+      });
+      assert.equal(
+        (await fake.harness.runCli(["start", "intellum/exceed#2"])).stdout,
+        "Started a review of intellum/exceed#2 in thread thr_2.\n",
+      );
+
+      // Their live reviews keep the next check from listing them again.
+      await check();
+      assert.deepEqual(await lists(), { pending: [], dismissed: [], outside: {} });
+    });
+
+    it("moves requests between Pending and Outside filters as soon as the filters change, keeping a dismissal", async () => {
+      await setConfig({ autoStart: false, authors: ["someone"] });
+      requested = [request(1, "someone"), request(2, "stranger")];
+      await check();
+      assert.deepEqual(await lists(), { pending: ["intellum/exceed#1"], dismissed: [], outside: { "intellum/exceed#2": ["authors"] } });
+
+      await saveConfig({ authors: ["Stranger"] });
+      assert.deepEqual(await lists(), { pending: ["intellum/exceed#2"], dismissed: [], outside: { "intellum/exceed#1": ["authors"] } });
+
+      // A dismissal holds while the request is outside the filters and applies again once it is back inside them.
+      await fake.harness.callRpc("pending_dismiss", { prKey: "intellum/exceed#2" });
+      await saveConfig({ repos: [uikit] });
+      assert.deepEqual(await lists(), {
+        pending: [],
+        dismissed: [],
+        outside: { "intellum/exceed#1": ["authors", "repos"], "intellum/exceed#2": ["repos"] },
+      });
+      await saveConfig({ authors: [], repos: [] });
+      assert.deepEqual(await lists(), { pending: ["intellum/exceed#1"], dismissed: ["intellum/exceed#2"], outside: {} });
+
+      assert.equal(searchInputs().length, 1);
+      assert.deepEqual(spawnCalls(), []);
+      // The next check agrees.
+      assert.deepEqual((await check()).lines, ["Checked 2 review request(s); nothing new to list."]);
+      assert.deepEqual(await lists(), { pending: ["intellum/exceed#1"], dismissed: ["intellum/exceed#2"], outside: {} });
+    });
+
+    it("starts a request the new filters take in at once while reviews start automatically", async () => {
+      await setConfig({ autoStart: true, authors: ["someone"] });
+      requested = [request(1, "stranger"), request(2, "other")];
+      await check();
+      assert.deepEqual(spawnCalls(), []);
+
+      await saveConfig({ authors: ["someone", "stranger"] });
+
+      assert.equal(spawnCalls().length, 1);
+      assert.deepEqual(await reviewIds(), ["thr_1"]);
+      assert.deepEqual(await lists(), { pending: [], dismissed: [], outside: { "intellum/exceed#2": ["authors"] } });
+      assert.equal(searchInputs().length, 1);
+
+      // One whose start fails waits under Pending.
+      failSpawn = true;
+      await saveConfig({ authors: [] });
+      assert.deepEqual(await lists(), { pending: ["intellum/exceed#2"], dismissed: [], outside: {} });
+    });
+
+    it("lists a request the new filters take in under Pending in quiet hours, and starts no dismissed one", async () => {
+      await setConfig({ autoStart: true, authors: ["someone"], quietDays: everyDay });
+      requested = [request(1, "stranger"), request(2, "someone")];
+      await check();
+      await fake.harness.callRpc("pending_dismiss", { prKey: "intellum/exceed#2" });
+
+      await saveConfig({ authors: [] });
+      assert.deepEqual(spawnCalls(), []);
+      assert.deepEqual(await lists(), { pending: ["intellum/exceed#1"], dismissed: ["intellum/exceed#2"], outside: {} });
+
+      // Once quiet hours end, saving settings starts what the next check would.
+      await saveConfig({ quietDays: [] });
+      assert.equal(spawnCalls().length, 1);
+      assert.deepEqual(await lists(), { pending: [], dismissed: ["intellum/exceed#2"], outside: {} });
+    });
   });
 });
 

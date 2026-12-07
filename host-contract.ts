@@ -8,10 +8,9 @@ const repo = z.string().min(1);
 const number = z.number().int().positive();
 
 export const hostContract = defineRpcContract({
+  /** Every open request in any repository; the server sorts out the ones outside the Repositories filter. */
   searchRequestedPrs: {
-    input: z
-      .object({ includeTeamRequests: z.boolean(), repos: z.array(repo) })
-      .strict(),
+    input: z.object({ includeTeamRequests: z.boolean() }).strict(),
     output: z.object({ prs: z.array(prSchema) }),
     experimental_retryable: true,
   },

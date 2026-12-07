@@ -15,6 +15,7 @@ import {
   rpcContract,
   TAGS,
   type DismissedRequest,
+  type OutsideRequest,
   type PendingRequest,
   type PollReport,
   type Review,
@@ -27,6 +28,8 @@ import {
   COMMENT_ID_PATTERN,
   configSchema,
   DEFAULT_CONFIG,
+  outsideFilters,
+  outsideReason,
   postBlocker,
   prKey,
   quietReason,
@@ -70,10 +73,21 @@ interface StoredReview {
   archived: boolean;
 }
 
-/** A review request a check found; a dismissed one stays out of Pending until it no longer requests review. */
+/**
+ * A review request a check found, whatever the filters; reads sort it into Pending, Dismissed or Outside filters by the
+ * filters as they stand then. A dismissed one stays out of Pending until it no longer requests review.
+ */
 interface StoredRequest extends PendingRequest {
   dismissedAt: number | null;
 }
+
+interface RequestLists {
+  requests: PendingRequest[];
+  dismissed: DismissedRequest[];
+  outside: OutsideRequest[];
+}
+
+type Project = Awaited<ReturnType<BbPluginApi["sdk"]["projects"]["list"]>>[number];
 
 interface EnvironmentResource {
   checkout: string;
@@ -204,21 +218,6 @@ export default async function plugin(bb: BbPluginApi) {
   function toPending({ dismissedAt: _dismissedAt, ...request }: StoredRequest): PendingRequest {
     return request;
   }
-  function allPending(): PendingRequest[] {
-    return allRequests()
-      .filter((request) => request.dismissedAt === null)
-      .map(toPending);
-  }
-  function allDismissed(): DismissedRequest[] {
-    return allRequests().flatMap((request) =>
-      request.dismissedAt === null ? [] : [{ ...toPending(request), dismissedAt: request.dismissedAt }],
-    );
-  }
-  /** The request when it is listed under Pending, so neither dismissed nor forgotten. */
-  function getPending(key: string): StoredRequest | null {
-    const request = getRequest(key);
-    return request?.dismissedAt === null ? request : null;
-  }
   function putRequest(request: StoredRequest): void {
     upsertPending.run({ prKey: request.prKey, seenAt: request.seenAt, data: JSON.stringify(request) });
   }
@@ -271,7 +270,13 @@ export default async function plugin(bb: BbPluginApi) {
       quietDays: [...new Set(next.quietDays)].sort(),
     };
     await bb.storage.kv.set("config", normalized);
-    bb.rpc.experimental_invalidate([TAGS.config, TAGS.status]);
+    // Reads sort the stored requests by the filters, so Pending and Outside filters follow the new ones at once.
+    bb.rpc.experimental_invalidate([TAGS.config, TAGS.status, TAGS.pending]);
+    try {
+      await startMatchingRequests(normalized);
+    } catch (error) {
+      bb.log.error(`Could not start the requests the new settings hand to automatic starts: ${errorMessage(error)}`);
+    }
     return normalized;
   }
 
@@ -335,8 +340,12 @@ export default async function plugin(bb: BbPluginApi) {
   }
 
   async function resolveTarget(repo: string, config: Config): Promise<Target | string> {
+    return targetIn(await bb.sdk.projects.list(), repo, config);
+  }
+
+  /** Where a review of the repository would run, or why it can't. */
+  function targetIn(projects: readonly Project[], repo: string, config: Config): Target | string {
     const entry = config.repos.find((candidate) => candidate.repo.toLowerCase() === repo.toLowerCase());
-    const projects = await bb.sdk.projects.list();
     const project =
       entry?.projectId != null
         ? projects.find((candidate) => candidate.id === entry.projectId)
@@ -468,6 +477,50 @@ export default async function plugin(bb: BbPluginApi) {
   /** PRs whose thread is being spawned and has no review row yet, so a check and a manual start can't both start one. */
   const starting = new Set<string>();
 
+  /**
+   * Whether the PR has a review starting or recorded as unarchived. It doesn't await, so a caller that finds none can
+   * call startReview, which claims the PR before its first await, with no other start slipping in between.
+   */
+  function hasReview(key: string): boolean {
+    return starting.has(key) || reviewsForPr(key).some((review) => !review.archived);
+  }
+
+  /**
+   * Stores a request a check found, keeping when it was first listed and any dismissal. False, writing nothing, when
+   * its review started while the check awaited.
+   */
+  function recordRequest(pr: PullRequest, at: number): boolean {
+    const key = prKey(pr);
+    if (hasReview(key)) return false;
+    const current = getRequest(key);
+    putRequest({ ...pr, prKey: key, seenAt: current?.seenAt ?? at, dismissedAt: current?.dismissedAt ?? null });
+    return true;
+  }
+
+  /**
+   * The stored requests, sorted by the filters as they stand now, so a settings change moves a request between Pending
+   * and Outside filters without waiting for a check.
+   */
+  async function listRequests(): Promise<RequestLists> {
+    const stored = allRequests();
+    const lists: RequestLists = { requests: [], dismissed: [], outside: [] };
+    if (stored.length === 0) return lists;
+    const config = await loadConfig();
+    const projects = await bb.sdk.projects.list();
+    for (const request of stored) {
+      const filters = outsideFilters(request, config);
+      if (filters.length > 0) {
+        lists.outside.push({ ...toPending(request), filters });
+      } else if (request.dismissedAt !== null) {
+        lists.dismissed.push({ ...toPending(request), dismissedAt: request.dismissedAt });
+      } else if (typeof targetIn(projects, request.repo, config) !== "string") {
+        // One with nowhere to start isn't listed: a check skips it and says why.
+        lists.requests.push(toPending(request));
+      }
+    }
+    return lists;
+  }
+
   async function startReview(pr: PullRequest, config: Config, target: Target): Promise<string> {
     const entry = config.repos.find((candidate) => candidate.repo.toLowerCase() === pr.repo.toLowerCase());
     const execution = entry?.execution ?? config.execution;
@@ -522,10 +575,15 @@ export default async function plugin(bb: BbPluginApi) {
     return threadId;
   }
 
-  /** Starts a pending request's review thread, as a check does while automatic starts are on. */
-  async function startPendingReview(key: string): Promise<string> {
-    const request = getPending(key);
-    if (request === null) {
+  /**
+   * Starts the review thread of a request listed under Pending or Outside filters, as an automatic start would. This
+   * is the only way a request outside the filters starts.
+   */
+  async function startListedRequest(key: string): Promise<string> {
+    const config = await loadConfig();
+    const request = getRequest(key);
+    // A dismissal keeps a request off Pending, not off Outside filters.
+    if (request === null || (request.dismissedAt !== null && outsideFilters(request, config).length === 0)) {
       throw new experimental_PluginRpcRefusal({ code: "not_found", message: "This review request is no longer pending" });
     }
     const label = `${request.repo}#${request.number}`;
@@ -537,27 +595,67 @@ export default async function plugin(bb: BbPluginApi) {
       bb.rpc.experimental_invalidate([TAGS.pending]);
       throw new experimental_PluginRpcRefusal({ code: "conflict", message: `${label} already has a review thread` });
     }
-    const config = await loadConfig();
     const target = await resolveTarget(request.repo, config);
     if (typeof target === "string") {
       throw new experimental_PluginRpcRefusal({ code: "invalid", message: `Can't start a review of ${label}: ${target}` });
+    }
+    if (hasReview(key)) {
+      throw new experimental_PluginRpcRefusal({ code: "conflict", message: `A review of ${label} is already starting` });
     }
     const threadId = await startReview(request, config, target);
     bb.log.info(`Started a review of ${label} in thread ${threadId}.`);
     return threadId;
   }
 
-  function requirePending(key: string): StoredRequest {
-    const request = getPending(key);
-    if (request === null) {
-      throw new experimental_PluginRpcRefusal({ code: "not_found", message: "This review request is no longer pending" });
+  /**
+   * Starts every stored request inside the filters, as the next check would, so saving settings that bring a listed
+   * request inside them starts it at once while automatic starts are on. It searches GitHub for nothing; a request
+   * whose start fails waits under Pending until a check retries it.
+   */
+  async function startMatchingRequests(config: Config): Promise<void> {
+    const now = Date.now();
+    if (!config.autoStart || quietReason(config, new Date(now)) !== null) return;
+    const candidates = allRequests().filter(
+      (request) => request.dismissedAt === null && outsideFilters(request, config).length === 0,
+    );
+    if (candidates.length === 0) return;
+    const failedStarts = (await bb.storage.kv.get<Record<string, number>>("failedStarts")) ?? {};
+    for (const request of candidates) {
+      const key = request.prKey;
+      const label = `${request.repo}#${request.number}`;
+      const failedAt = failedStarts[key];
+      if (failedAt !== undefined && now - failedAt < RETRY_INTERVAL) continue;
+      if ((await liveReview(key)) !== null) continue;
+      const target = await resolveTarget(request.repo, config);
+      if (typeof target === "string") continue;
+      // A check or the user may have started or dropped it meanwhile.
+      if (hasReview(key) || getRequest(key) === null) continue;
+      try {
+        const threadId = await startReview(request, config, target);
+        delete failedStarts[key];
+        bb.log.info(`Started a review of ${label} in thread ${threadId}: the saved settings hand it to automatic starts.`);
+      } catch (error) {
+        failedStarts[key] = now;
+        bb.log.error(`Could not start a review of ${label}: ${errorMessage(error)}`);
+      }
     }
-    return request;
+    await bb.storage.kv.set("failedStarts", failedStarts);
   }
 
   /** Takes the request off Pending; checks skip it, automatic starts included, until it no longer requests review. */
-  function dismissPendingRequest(key: string): StoredRequest {
-    const request = requirePending(key);
+  async function dismissPendingRequest(key: string): Promise<StoredRequest> {
+    const config = await loadConfig();
+    // No await from here to the write, so a check or a start can't land in between.
+    const request = getRequest(key);
+    if (request === null || request.dismissedAt !== null) {
+      throw new experimental_PluginRpcRefusal({ code: "not_found", message: "This review request is no longer pending" });
+    }
+    if (outsideFilters(request, config).length > 0) {
+      throw new experimental_PluginRpcRefusal({
+        code: "invalid",
+        message: `${request.repo}#${request.number} is outside your filters, so it isn't pending; only a pending request can be dismissed`,
+      });
+    }
     putRequest({ ...request, dismissedAt: Date.now() });
     bb.rpc.experimental_invalidate([TAGS.pending]);
     bb.log.info(`Dismissed the review request of ${request.repo}#${request.number}.`);
@@ -614,66 +712,81 @@ export default async function plugin(bb: BbPluginApi) {
       const linesBeforeStarts = lines.length;
       const { prs } = await host.call(
         "searchRequestedPrs",
-        { includeTeamRequests: config.includeTeamRequests, repos: config.repos.map((entry) => entry.repo) },
+        { includeTeamRequests: config.includeTeamRequests },
         { hostId, timeoutMs: 3 * MINUTE },
       );
-      const authors = new Set(config.authors);
       const failedStarts = (await bb.storage.kv.get<Record<string, number>>("failedStarts")) ?? {};
       const skipped = new Set((await bb.storage.kv.get<string[]>("skipped")) ?? []);
       const stillSkipped = new Set<string>();
       const requestsBefore = new Map(allRequests().map((request) => [request.prKey, request]));
+      // Every request without a review is kept, whatever the filters, so a settings change can re-sort it at once.
       const keptRequests = new Set<string>();
+      const keep = (pr: PullRequest): boolean => {
+        keptRequests.add(prKey(pr));
+        return !dryRun && recordRequest(pr, at);
+      };
       let failures = 0;
       for (const pr of prs) {
         const key = prKey(pr);
         const label = `${pr.repo}#${pr.number}`;
-        if (authors.size > 0 && !authors.has(pr.author.toLowerCase())) {
-          if (dryRun) lines.push(`${label} is by ${pr.author}, who is not in Authors.`);
-          continue;
-        }
         if (starting.has(key) || (await liveReview(key)) !== null) {
           if (dryRun) lines.push(`${label} already has a review thread.`);
           continue;
         }
         const previous = requestsBefore.get(key);
+        const filters = outsideFilters(pr, config);
+        if (filters.length > 0) {
+          // Listed for the user to start by hand; no check starts it.
+          const reason = outsideReason(pr, filters);
+          if (dryRun) {
+            lines.push(
+              previous === undefined
+                ? `Would list ${label} under Outside filters: ${reason}.`
+                : `${label} is under Outside filters: ${reason}.`,
+            );
+          }
+          if (keep(pr) && previous === undefined) {
+            lines.push(`Listed ${label} under Outside filters (${pr.author}: ${pr.title}): ${reason}.`);
+          }
+          continue;
+        }
         if (previous !== undefined && previous.dismissedAt !== null) {
-          keptRequests.add(key);
+          keep(pr);
           if (dryRun) lines.push(`${label} was dismissed.`);
           continue;
         }
         const failedAt = failedStarts[key];
         if (startNow && failedAt !== undefined && at - failedAt < RETRY_INTERVAL) {
+          // It waits under Pending, where the user can start it, until the retry.
+          keep(pr);
           if (dryRun) lines.push(`${label} failed to start recently; it is retried an hour after the failure.`);
           continue;
         }
         const target = await resolveTarget(pr.repo, config);
         if (typeof target === "string") {
+          // Kept but not listed under Pending, so settings that put it outside the filters list it there.
+          keep(pr);
           stillSkipped.add(key);
           if (dryRun || !skipped.has(key)) lines.push(`Skipped ${label}: ${target}.`);
           continue;
         }
         if (!startNow) {
-          keptRequests.add(key);
           if (dryRun) {
             lines.push(
               previous === undefined
                 ? `Would list ${label} as pending (${pr.author}: ${pr.title}).`
                 : `${label} is pending; start it from the PR Reviews page.`,
             );
-            continue;
           }
-          // A start or a dismissal can land while this check awaits; no await separates this re-check from the write.
-          const current = getRequest(key);
-          const dismissed = current !== null && current.dismissedAt !== null;
-          if (starting.has(key) || reviewsForPr(key).some((review) => !review.archived) || dismissed) continue;
-          putRequest({ ...pr, prKey: key, seenAt: current?.seenAt ?? at, dismissedAt: null });
-          if (previous === undefined) lines.push(`Listed ${label} as pending (${pr.author}: ${pr.title}).`);
+          if (keep(pr) && previous === undefined) lines.push(`Listed ${label} as pending (${pr.author}: ${pr.title}).`);
           continue;
         }
         if (dryRun) {
           lines.push(`Would start a review of ${label} (${pr.author}: ${pr.title}).`);
           continue;
         }
+        // Started by the user or a settings change while this check awaited.
+        if (hasReview(key)) continue;
         try {
           const threadId = await startReview(pr, config, target);
           delete failedStarts[key];
@@ -682,14 +795,15 @@ export default async function plugin(bb: BbPluginApi) {
         } catch (error) {
           failures += 1;
           failedStarts[key] = at;
+          // It waits under Pending, where the user can start it, until a check retries it.
+          keep(pr);
           lines.push(`Could not start a review of ${label}: ${errorMessage(error)}`);
         }
       }
       if (!dryRun) {
         await bb.storage.kv.set("failedStarts", failedStarts);
         await bb.storage.kv.set("skipped", [...stillSkipped]);
-        // A request is forgotten once it no longer requests review, or once a check that starts reviews handled it.
-        // A dismissal lasts until the former.
+        // A request is forgotten once it no longer requests review or its review starts. A dismissal lasts until then.
         for (const key of requestsBefore.keys()) {
           if (!keptRequests.has(key)) deletePendingRow.run(key);
         }
@@ -1067,10 +1181,10 @@ export default async function plugin(bb: BbPluginApi) {
     reviews_list: async () => ({
       reviews: await Promise.all(allReviews().map((review) => toReview(review))),
     }),
-    pending_list: () => ({ requests: allPending(), dismissed: allDismissed() }),
-    pending_start: async ({ prKey: key }) => ({ threadId: await startPendingReview(key) }),
-    pending_dismiss: ({ prKey: key }) => {
-      dismissPendingRequest(key);
+    pending_list: () => listRequests(),
+    pending_start: async ({ prKey: key }) => ({ threadId: await startListedRequest(key) }),
+    pending_dismiss: async ({ prKey: key }) => {
+      await dismissPendingRequest(key);
       return { ok: true as const };
     },
     pending_restore: ({ prKey: key }) => {
@@ -1240,30 +1354,57 @@ export default async function plugin(bb: BbPluginApi) {
           },
         }),
         pending: cliCommand({
-          summary: "List the review requests waiting to be started (--dismissed: the dismissed ones)",
+          summary:
+            "List the review requests waiting to be started (--dismissed: the dismissed ones; --outside: the ones outside the Authors or Repositories filter)",
           options: {
             dismissed: { type: "boolean", description: "List the dismissed requests instead" },
+            outside: {
+              type: "boolean",
+              description: "List the requests outside the Authors or Repositories filter instead; no check starts these",
+            },
             json: { type: "boolean", description: "Print JSON" },
           },
           async run({ options }) {
-            const requests = options.dismissed ? allDismissed() : allPending();
+            if (options.dismissed && options.outside) {
+              throw new PluginCliError("Pass --dismissed or --outside, not both", { code: "invalid_arguments" });
+            }
+            const lists = await listRequests();
+            const requests: PendingRequest[] = options.dismissed
+              ? lists.dismissed
+              : options.outside
+                ? lists.outside
+                : lists.requests;
             if (options.json) return { exitCode: 0, stdout: `${JSON.stringify(requests, null, 2)}\n` };
             if (requests.length === 0) {
-              return { exitCode: 0, stdout: `No ${options.dismissed ? "dismissed" : "pending"} review requests.\n` };
+              const none = options.dismissed
+                ? "No dismissed review requests"
+                : options.outside
+                  ? "No review requests outside your filters"
+                  : "No pending review requests";
+              return { exitCode: 0, stdout: `${none}.\n` };
             }
-            const lines = requests.map((request) => `${request.repo}#${request.number}  ${request.author}  ${request.title}`);
+            const lines = options.outside
+              ? lists.outside.map(
+                  (request) =>
+                    `${request.repo}#${request.number}  ${request.author}  ${request.title}  (${outsideReason(request, request.filters)})`,
+                )
+              : requests.map((request) => `${request.repo}#${request.number}  ${request.author}  ${request.title}`);
             return { exitCode: 0, stdout: `${lines.join("\n")}\n` };
           },
         }),
         start: cliCommand({
-          summary: "Start the review thread of a pending request",
+          summary: "Start the review thread of a pending request, or of one outside the filters",
           positionals: [
-            { name: "pr", required: true, description: "The pull request as owner/name#number, from `bb pr-reviews pending`" },
+            {
+              name: "pr",
+              required: true,
+              description: "The pull request as owner/name#number, from `bb pr-reviews pending` or `bb pr-reviews pending --outside`",
+            },
           ],
           options: { json: { type: "boolean", description: "Print JSON" } },
           async run({ positionals, options }) {
             const { key, label } = parsePrArgument(positionals.pr);
-            const threadId = await asCliError(() => startPendingReview(key));
+            const threadId = await asCliError(() => startListedRequest(key));
             if (options.json) return { exitCode: 0, stdout: `${JSON.stringify({ threadId }, null, 2)}\n` };
             return { exitCode: 0, stdout: `Started a review of ${label} in thread ${threadId}.\n` };
           },

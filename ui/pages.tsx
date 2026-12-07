@@ -1,14 +1,16 @@
-import { useState } from "react";
+import { useState, type ReactNode } from "react";
 import { useBbNavigate } from "@get-bb/plugin-sdk/app";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { Icon } from "@/components/ui/icon";
 import { cn } from "@/lib/utils";
 import type { PendingRequest, PollReport, Review } from "../rpc-contract.js";
+import { outsideReason } from "../shared.js";
 import {
   errorText,
   firstListedSubPath,
   groupReviews,
+  OUTSIDE_GROUP_INDEX,
   PANEL_PATH,
   PENDING_GROUP_INDEX,
   pendingKeyFromSubPath,
@@ -86,6 +88,7 @@ export function ReviewsSidebar({ subPath }: { subPath: string }) {
   const reviews = data?.reviews ?? [];
   const requests = pending.data?.requests ?? [];
   const dismissed = pending.data?.dismissed ?? [];
+  const outside = pending.data?.outside ?? [];
   const archivedCount = reviews.filter((review) => reviewPhase(review) === "archived").length;
   const groups = groupReviews(reviews, showArchived);
   const renderGroup = (group: { title: string; reviews: Review[] }) => (
@@ -136,8 +139,12 @@ export function ReviewsSidebar({ subPath }: { subPath: string }) {
         {groups.filter((group) => group.index < PENDING_GROUP_INDEX).map(renderGroup)}
         <SidebarGroup title="Pending" items={requests.map(pendingItem)} selected={selected} />
         {showDismissed ? <SidebarGroup title="Dismissed" items={dismissed.map(pendingItem)} selected={selected} /> : null}
-        {groups.filter((group) => group.index >= PENDING_GROUP_INDEX).map(renderGroup)}
-        {reviews.length === 0 && requests.length === 0 && data !== undefined ? (
+        {groups
+          .filter((group) => group.index >= PENDING_GROUP_INDEX && group.index < OUTSIDE_GROUP_INDEX)
+          .map(renderGroup)}
+        <SidebarGroup title="Outside filters" items={outside.map(pendingItem)} selected={selected} />
+        {groups.filter((group) => group.index >= OUTSIDE_GROUP_INDEX).map(renderGroup)}
+        {reviews.length === 0 && requests.length === 0 && outside.length === 0 && data !== undefined ? (
           <p className="px-2 py-3 text-xs text-muted-foreground">No reviews yet.</p>
         ) : null}
       </div>
@@ -258,14 +265,27 @@ function WatcherStatus() {
   );
 }
 
-function PendingList() {
-  const { data } = usePending();
+function RequestList<Request extends PendingRequest>({
+  title,
+  description,
+  requests,
+  detail,
+  actions,
+}: {
+  title: string;
+  description?: string;
+  requests: readonly Request[];
+  detail: (request: Request) => string;
+  actions: (request: Request) => ReactNode;
+}) {
   const navigate = useBbNavigate();
-  const requests = data?.requests ?? [];
   if (requests.length === 0) return null;
   return (
     <section className="overflow-hidden rounded-lg border border-border bg-card">
-      <h3 className="border-b border-border px-4 py-2 text-sm font-semibold">Pending</h3>
+      <div className="border-b border-border px-4 py-2">
+        <h3 className="text-sm font-semibold">{title}</h3>
+        {description ? <p className="text-xs text-muted-foreground">{description}</p> : null}
+      </div>
       <ul className="divide-y divide-border">
         {requests.map((request) => (
           <li key={request.prKey} className="flex items-center gap-2 pr-4 text-sm hover:bg-state-hover">
@@ -279,15 +299,44 @@ function PendingList() {
                 <span className="font-mono">
                   {request.repo}#{request.number}
                 </span>{" "}
-                · {request.author} · listed {relativeTime(request.seenAt)}
+                · {detail(request)}
               </span>
             </button>
-            <DismissButton request={request} />
-            <StartButton request={request} />
+            {actions(request)}
           </li>
         ))}
       </ul>
     </section>
+  );
+}
+
+function PendingList() {
+  const { data } = usePending();
+  return (
+    <RequestList
+      title="Pending"
+      requests={data?.requests ?? []}
+      detail={(request) => `${request.author} · listed ${relativeTime(request.seenAt)}`}
+      actions={(request) => (
+        <>
+          <DismissButton request={request} />
+          <StartButton request={request} />
+        </>
+      )}
+    />
+  );
+}
+
+function OutsideList() {
+  const { data } = usePending();
+  return (
+    <RequestList
+      title="Outside filters"
+      description="These request your review but fall outside Authors or Repositories. Checks never start them; start one here if you want it reviewed."
+      requests={data?.outside ?? []}
+      detail={(request) => outsideReason(request, request.filters)}
+      actions={(request) => <StartButton request={request} />}
+    />
   );
 }
 
@@ -331,6 +380,7 @@ export function OverviewPage() {
         <WatcherStatus />
         <PendingList />
         <ReviewList />
+        <OutsideList />
         <SettingsForm />
       </div>
     </div>

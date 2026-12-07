@@ -43,7 +43,21 @@ bb plugin install .        # once; then `bb plugin dev` rebuilds and reloads on 
   With it off, each check lists new requests under Pending, and the page's
   Start button (or `bb pr-reviews start`) starts one the same way. A request
   leaves Pending when its review starts, when it no longer requests review, or
-  when a check runs with `autoStart` on.
+  when a check runs with `autoStart` on. A request whose automatic start fails
+  waits under Pending until a check retries it an hour later.
+- The search covers every repository. A request outside the Authors or
+  Repositories filter is listed under **Outside filters** instead (`bb
+  pr-reviews pending --outside`). No check or setting ever starts it; its Start
+  button (or `bb pr-reviews start`) does, the same way as for a pending one. It
+  can't be dismissed, and it doesn't count toward the nav badge.
+- Every request without a review thread is stored whatever the filters, and
+  each read sorts it into Pending, Dismissed or Outside filters by the filters
+  as they stand. Saving settings therefore moves requests between the lists at
+  once, without a check. With `autoStart` on outside quiet hours, saving also
+  starts every listed request the filters now take in (not dismissed ones), as
+  the next check would. A dismissal survives a spell outside the filters. A
+  request that already has a review thread is a review, not a request, so a
+  filter change leaves it alone.
 - Dismissing a pending request (the page's Dismiss button, or
   `bb pr-reviews dismiss`) keeps it out of Pending and out of automatic starts
   until it no longer requests review. Undo, or the sidebar's "Show dismissed"

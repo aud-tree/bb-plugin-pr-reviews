@@ -160,10 +160,10 @@ interface GithubFile {
 export default experimental_defineHostEntry({
   contract: hostContract,
   handlers: {
-    async searchRequestedPrs({ includeTeamRequests, repos }, { signal }) {
+    async searchRequestedPrs({ includeTeamRequests }, { signal }) {
       // `review-requested` also matches requests sent to your teams; `user-review-requested` only direct ones.
       const qualifier = includeTeamRequests ? "review-requested:@me" : "user-review-requested:@me";
-      // gh's advanced search ANDs `repo:` qualifiers written in the query; `--repo` flags it ORs.
+      // No repository filter, so requests outside Repositories can be listed too; 1000 is GitHub search's cap.
       const output = await run(
         "gh",
         [
@@ -171,13 +171,12 @@ export default experimental_defineHostEntry({
           "prs",
           qualifier,
           "archived:false",
-          ...[...repos].sort().flatMap((repo) => ["--repo", repo]),
           "--state",
           "open",
           "--json",
           "number,repository,author,title,url,isDraft",
           "--limit",
-          "200",
+          "1000",
         ],
         { timeoutMs: 2 * MINUTE, signal },
       );

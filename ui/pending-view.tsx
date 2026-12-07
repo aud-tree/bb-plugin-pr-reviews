@@ -4,6 +4,7 @@ import { Button } from "@/components/ui/button";
 import { Icon } from "@/components/ui/icon";
 import { cn } from "@/lib/utils";
 import type { PendingRequest, rpcContract } from "../rpc-contract.js";
+import { outsideReason } from "../shared.js";
 import {
   errorText,
   firstListedSubPath,
@@ -94,7 +95,7 @@ export function RestoreButton({ request }: { request: PendingRequest }) {
   );
 }
 
-/** A pending or dismissed request's page: what the review would cover, with what can be done about it. */
+/** A pending, dismissed or outside-the-filters request's page: what the review would cover, with what can be done about it. */
 export function PendingView({ prKey }: { prKey: string }) {
   const pending = usePending();
   const reviews = useReviews();
@@ -110,7 +111,8 @@ export function PendingView({ prKey }: { prKey: string }) {
   const requests = pending.data.requests;
   const request = requests.find((candidate) => candidate.prKey === prKey) ?? null;
   const dismissed = pending.data.dismissed.find((candidate) => candidate.prKey === prKey) ?? null;
-  const shown = request ?? dismissed;
+  const outside = pending.data.outside.find((candidate) => candidate.prKey === prKey) ?? null;
+  const shown = request ?? dismissed ?? outside;
   const review =
     reviews.data?.reviews.find((candidate) => candidate.prKey === prKey && reviewPhase(candidate) !== "archived") ?? null;
 
@@ -146,7 +148,13 @@ export function PendingView({ prKey }: { prKey: string }) {
             <header className="space-y-1.5">
               <div className="flex items-start gap-2">
                 <h2 className="min-w-0 flex-1 text-base font-semibold leading-snug">{shown.title}</h2>
-                {dismissed === null ? <Pill tone="attention" label="Pending" /> : <Pill tone="muted" label="Dismissed" />}
+                {request !== null ? (
+                  <Pill tone="attention" label="Pending" />
+                ) : dismissed !== null ? (
+                  <Pill tone="muted" label="Dismissed" />
+                ) : (
+                  <Pill tone="muted" label="Outside filters" />
+                )}
               </div>
               <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground">
                 <UrlLink href={shown.url} className="font-mono hover:text-foreground hover:underline">
@@ -160,20 +168,24 @@ export function PendingView({ prKey }: { prKey: string }) {
                 )}
               </div>
               <div className="flex flex-wrap justify-end gap-2">
-                {request === null ? (
-                  <RestoreButton request={shown} />
-                ) : (
+                {request !== null ? (
                   <>
                     <DismissButton request={request} onDismissed={leave} />
                     <StartButton request={request} replace />
                   </>
+                ) : dismissed !== null ? (
+                  <RestoreButton request={dismissed} />
+                ) : (
+                  <StartButton request={shown} replace />
                 )}
               </div>
             </header>
             <Notice>
-              {request === null
-                ? "You dismissed this request, so checks don't list or start it. It is forgotten once the PR no longer requests your review."
-                : "No review has started for this request. Start builds a worktree at the PR's head and starts its review thread; Dismiss takes it off Pending until it no longer requests your review."}
+              {request !== null
+                ? "No review has started for this request. Start builds a worktree at the PR's head and starts its review thread; Dismiss takes it off Pending until it no longer requests your review."
+                : dismissed !== null
+                  ? "You dismissed this request, so checks don't list or start it. It is forgotten once the PR no longer requests your review."
+                  : `This PR requests your review, but ${outside === null ? "it is outside your filters" : outsideReason(outside, outside.filters)}. Checks list it here and never start it, even when reviews start automatically. Start builds a worktree at the PR's head and starts its review thread.`}
             </Notice>
           </>
         )}

@@ -155,6 +155,34 @@ export function prKey(pr: { repo: string; number: number }): string {
   return `${pr.repo.toLowerCase()}#${pr.number}`;
 }
 
+/** The config filters a review request can fall outside of. */
+export const REQUEST_FILTERS = ["authors", "repos"] as const;
+export type RequestFilter = (typeof REQUEST_FILTERS)[number];
+
+/** The filters the pull request falls outside of; empty when it matches them, so the watcher lists or starts it. */
+export function outsideFilters(
+  pr: Pick<PullRequest, "repo" | "author">,
+  config: Pick<Config, "authors" | "repos">,
+): RequestFilter[] {
+  const author = pr.author.toLowerCase();
+  const repo = pr.repo.toLowerCase();
+  const filters: RequestFilter[] = [];
+  if (config.authors.length > 0 && !config.authors.some((login) => login.toLowerCase() === author)) {
+    filters.push("authors");
+  }
+  if (config.repos.length > 0 && !config.repos.some((entry) => entry.repo.toLowerCase() === repo)) {
+    filters.push("repos");
+  }
+  return filters;
+}
+
+/** Why the pull request is outside the filters, e.g. "octocat is not in Authors". */
+export function outsideReason(pr: Pick<PullRequest, "repo" | "author">, filters: readonly RequestFilter[]): string {
+  return filters
+    .map((filter) => (filter === "authors" ? `${pr.author} is not in Authors` : `${pr.repo} is not in Repositories`))
+    .join(" and ");
+}
+
 export const prFileSchema = z.object({
   path: z.string(),
   previousPath: z.string().nullable(),

@@ -8,6 +8,7 @@ import {
   ITEM_STATUSES,
   prFileSchema,
   prSchema,
+  REQUEST_FILTERS,
   REVIEW_EVENTS,
 } from "./shared.js";
 
@@ -71,6 +72,15 @@ export type PendingRequest = z.infer<typeof pendingRequestSchema>;
 export const dismissedRequestSchema = pendingRequestSchema.extend({ dismissedAt: z.number() });
 export type DismissedRequest = z.infer<typeof dismissedRequestSchema>;
 
+/**
+ * A request outside the Authors or Repositories filter. It is listed so the user can start it by hand; no check
+ * starts it, and it counts toward no badge.
+ */
+export const outsideRequestSchema = pendingRequestSchema.extend({
+  filters: z.array(z.enum(REQUEST_FILTERS)).min(1),
+});
+export type OutsideRequest = z.infer<typeof outsideRequestSchema>;
+
 export const pollReportSchema = z.object({
   at: z.number(),
   dryRun: z.boolean(),
@@ -124,12 +134,17 @@ export const rpcContract = defineRpcContract({
     output: z.object({ reviews: z.array(reviewSchema) }),
     tags: () => [TAGS.reviews],
   },
+  /** The stored requests, sorted by the current Authors and Repositories filters. */
   pending_list: {
     input: z.null(),
-    output: z.object({ requests: z.array(pendingRequestSchema), dismissed: z.array(dismissedRequestSchema) }),
+    output: z.object({
+      requests: z.array(pendingRequestSchema),
+      dismissed: z.array(dismissedRequestSchema),
+      outside: z.array(outsideRequestSchema),
+    }),
     tags: () => [TAGS.pending],
   },
-  /** Starts the review thread of a pending request, as a check does while automatic starts are on. */
+  /** Starts the review thread of a pending request, or of one outside the filters, as an automatic start would. */
   pending_start: {
     input: prKeyInput,
     output: z.object({ threadId: z.string() }),
