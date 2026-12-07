@@ -21,15 +21,16 @@ description and `skills/pr-reviews/SKILL.md` for the CLI.
   anchor checks). Tested in `shared.test.ts`.
 - `server.test.ts`: runs `server.ts` in the SDK's fake plugin host.
   `test/resolve-ts.mjs` lets node load the sources' `.js` imports as `.ts`.
+  The tests run on Node 26, which strips the types itself.
 - `app.tsx` and `ui/`: the PR Reviews page and its sidebar, the diff tab, the
   thread side-panel tabs, and the settings form.
 
 ## Develop
 
 ```
-npm install
+npm install                # package.json's allowScripts lets better-sqlite3 fetch its native build
 npm run typecheck
-npm test
+npm test                   # after switching Node versions, run `npm rebuild better-sqlite3` first
 bb plugin build
 bb plugin install .        # once; then `bb plugin dev` rebuilds and reloads on save
 ```
