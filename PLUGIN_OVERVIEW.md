@@ -13,7 +13,8 @@ Review the pull requests that ask for your review without leaving bb.
   Prompt, model and effort are set globally or per repository.
 - Requests from other authors or repositories listed under **Outside
   filters**, so you know about them. They never start on their own, and they
-  add nothing to the nav badge, but each has the same Start button. Change the
+  add nothing to the nav badge, but each has the same Start and Dismiss
+  buttons. Change the
   filters and the lists re-sort as soon as you save; with automatic starts on,
   a request the new filters take in starts right away.
 - A **PR Reviews** page listing each review's proposed body and inline

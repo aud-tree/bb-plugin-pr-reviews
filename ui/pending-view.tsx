@@ -3,7 +3,7 @@ import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { Icon } from "@/components/ui/icon";
 import { cn } from "@/lib/utils";
-import type { PendingRequest, rpcContract } from "../rpc-contract.js";
+import type { DismissedRequest, PendingRequest, rpcContract } from "../rpc-contract.js";
 import { outsideReason } from "../shared.js";
 import {
   errorText,
@@ -45,7 +45,7 @@ export function StartButton({ request, replace = false }: { request: PendingRequ
   );
 }
 
-/** Takes a pending request off Pending, with Undo for a few seconds. */
+/** Takes a request off Pending or Outside filters, with Undo for a few seconds. */
 export function DismissButton({ request, onDismissed }: { request: PendingRequest; onDismissed?: () => void }) {
   const dismiss = useMutation("pending_dismiss");
   const rpc = useRpc<typeof rpcContract>();
@@ -75,22 +75,23 @@ export function DismissButton({ request, onDismissed }: { request: PendingReques
   );
 }
 
-/** Puts a dismissed request back under Pending. */
-export function RestoreButton({ request }: { request: PendingRequest }) {
+/** Puts a dismissed request back under Pending, or under Outside filters when it is outside them. */
+export function RestoreButton({ request }: { request: DismissedRequest }) {
   const restore = useMutation("pending_restore");
+  const list = request.filters.length > 0 ? "Outside filters" : "Pending";
   const restoreRequest = async () => {
     try {
       await restore.mutate({ prKey: request.prKey });
     } catch (cause) {
-      toast.error(`Could not move ${prLabel(request)} back to Pending: ${errorText(cause)}`);
+      toast.error(`Could not move ${prLabel(request)} back to ${list}: ${errorText(cause)}`);
       return;
     }
-    toast.success(`Moved ${prLabel(request)} back to Pending`);
+    toast.success(`Moved ${prLabel(request)} back to ${list}`);
   };
   return (
     <Button size="sm" className="shrink-0" disabled={restore.isPending} onClick={() => void restoreRequest()}>
       <Icon name="RotateCcw" className="size-3.5" />
-      Move back to Pending
+      Move back to {list}
     </Button>
   );
 }
@@ -176,7 +177,10 @@ export function PendingView({ prKey }: { prKey: string }) {
                 ) : dismissed !== null ? (
                   <RestoreButton request={dismissed} />
                 ) : (
-                  <StartButton request={shown} replace />
+                  <>
+                    <DismissButton request={shown} onDismissed={leave} />
+                    <StartButton request={shown} replace />
+                  </>
                 )}
               </div>
             </header>
@@ -185,7 +189,7 @@ export function PendingView({ prKey }: { prKey: string }) {
                 ? "No review has started for this request. Start builds a worktree at the PR's head and starts its review thread; Dismiss takes it off Pending until it no longer requests your review."
                 : dismissed !== null
                   ? "You dismissed this request, so checks don't list or start it. It is forgotten once the PR no longer requests your review."
-                  : `This PR requests your review, but ${outside === null ? "it is outside your filters" : outsideReason(outside, outside.filters)}. Checks list it here and never start it, even when reviews start automatically. Start builds a worktree at the PR's head and starts its review thread.`}
+                  : `This PR requests your review, but ${outside === null ? "it is outside your filters" : outsideReason(outside, outside.filters)}. Checks list it here and never start it, even when reviews start automatically. Start builds a worktree at the PR's head and starts its review thread; Dismiss takes it off this list until it no longer requests your review.`}
             </Notice>
           </>
         )}

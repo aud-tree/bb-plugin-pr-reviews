@@ -213,7 +213,7 @@ describe("pending review requests", () => {
     assert.deepEqual((await check()).lines, ["Checked 1 review request(s); nothing new to list."]);
     const dryRun = (await fake.harness.callRpc("poll_run", { dryRun: true })) as { lines: string[] };
     assert.deepEqual(dryRun.lines, ["intellum/exceed#1 was dismissed."]);
-    await assert.rejects(fake.harness.callRpc("pending_start", { prKey: "intellum/exceed#1" }), /no longer pending/u);
+    await assert.rejects(fake.harness.callRpc("pending_start", { prKey: "intellum/exceed#1" }), /is dismissed/u);
 
     await setConfig({ autoStart: true });
     await check();
@@ -394,7 +394,7 @@ describe("pending review requests", () => {
       assert.deepEqual(await lists(), { pending: [], dismissed: [], outside: { "intellum/exceed#2": ["authors"] } });
     });
 
-    it("starts one on request from the page or the CLI, but doesn't dismiss one", async () => {
+    it("starts one on request from the page or the CLI", async () => {
       await setConfig({ autoStart: false, authors: ["someone"] });
       requested = [request(1, "stranger"), request(2, "stranger")];
       await check();
@@ -406,7 +406,6 @@ describe("pending review requests", () => {
 
       const files = (await fake.harness.callRpc("pending_files", { prKey: "intellum/exceed#2" })) as { headSha: string };
       assert.equal(files.headSha, "head123");
-      await assert.rejects(fake.harness.callRpc("pending_dismiss", { prKey: "intellum/exceed#2" }), /outside your filters/u);
 
       assert.deepEqual(await fake.harness.runCli(["pending", "--outside"]), {
         exitCode: 0,
@@ -423,6 +422,47 @@ describe("pending review requests", () => {
       assert.deepEqual(await lists(), { pending: [], dismissed: [], outside: {} });
     });
 
+    it("dismisses one until it no longer requests review, and moves it back to Outside filters", async () => {
+      await setConfig({ autoStart: false, authors: ["someone"] });
+      requested = [request(1, "stranger")];
+      await check();
+
+      assert.deepEqual(await fake.harness.callRpc("pending_dismiss", { prKey: "intellum/exceed#1" }), { ok: true });
+      const { dismissed } = (await fake.harness.callRpc("pending_list", null)) as { dismissed: { filters: string[] }[] };
+      assert.deepEqual(dismissed.map((entry) => entry.filters), [["authors"]]);
+      assert.deepEqual(await lists(), { pending: [], dismissed: ["intellum/exceed#1"], outside: {} });
+      await assert.rejects(fake.harness.callRpc("pending_start", { prKey: "intellum/exceed#1" }), /is dismissed/u);
+      assert.equal(
+        (await fake.harness.runCli(["pending", "--dismissed"])).stdout,
+        "intellum/exceed#1  stranger  PR 1  (stranger is not in Authors)\n",
+      );
+
+      // Checks keep it dismissed.
+      const dryRun = (await fake.harness.callRpc("poll_run", { dryRun: true })) as { lines: string[] };
+      assert.deepEqual(dryRun.lines, ["intellum/exceed#1 was dismissed."]);
+      assert.deepEqual((await check()).lines, ["Checked 1 review request(s); nothing new to list."]);
+      assert.deepEqual(await lists(), { pending: [], dismissed: ["intellum/exceed#1"], outside: {} });
+
+      assert.deepEqual(await fake.harness.runCli(["restore", "intellum/exceed#1"]), {
+        exitCode: 0,
+        stdout: "Put the review request of intellum/exceed#1 back under Outside filters.\n",
+        stderr: "",
+      });
+      assert.deepEqual(await lists(), { pending: [], dismissed: [], outside: { "intellum/exceed#1": ["authors"] } });
+      assert.deepEqual(await fake.harness.runCli(["dismiss", "intellum/exceed#1"]), {
+        exitCode: 0,
+        stdout: "Dismissed the review request of intellum/exceed#1.\n",
+        stderr: "",
+      });
+
+      // Forgotten once it no longer requests review, so a later request is listed again.
+      requested = [];
+      await check();
+      requested = [request(1, "stranger")];
+      await check();
+      assert.deepEqual(await lists(), { pending: [], dismissed: [], outside: { "intellum/exceed#1": ["authors"] } });
+    });
+
     it("moves requests between Pending and Outside filters as soon as the filters change, keeping a dismissal", async () => {
       await setConfig({ autoStart: false, authors: ["someone"] });
       requested = [request(1, "someone"), request(2, "stranger")];
@@ -432,13 +472,13 @@ describe("pending review requests", () => {
       await saveConfig({ authors: ["Stranger"] });
       assert.deepEqual(await lists(), { pending: ["intellum/exceed#2"], dismissed: [], outside: { "intellum/exceed#1": ["authors"] } });
 
-      // A dismissal holds while the request is outside the filters and applies again once it is back inside them.
+      // A dismissed request stays dismissed whichever list the filters would put it in.
       await fake.harness.callRpc("pending_dismiss", { prKey: "intellum/exceed#2" });
       await saveConfig({ repos: [uikit] });
       assert.deepEqual(await lists(), {
         pending: [],
-        dismissed: [],
-        outside: { "intellum/exceed#1": ["authors", "repos"], "intellum/exceed#2": ["repos"] },
+        dismissed: ["intellum/exceed#2"],
+        outside: { "intellum/exceed#1": ["authors", "repos"] },
       });
       await saveConfig({ authors: [], repos: [] });
       assert.deepEqual(await lists(), { pending: ["intellum/exceed#1"], dismissed: ["intellum/exceed#2"], outside: {} });

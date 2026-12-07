@@ -40,6 +40,7 @@ import {
   type Draft,
   type PrFile,
   type PullRequest,
+  type RequestFilter,
   type ReviewEvent,
 } from "./shared.js";
 
@@ -75,7 +76,8 @@ interface StoredReview {
 
 /**
  * A review request a check found, whatever the filters; reads sort it into Pending, Dismissed or Outside filters by the
- * filters as they stand then. A dismissed one stays out of Pending until it no longer requests review.
+ * filters as they stand then. A dismissed one stays out of Pending and Outside filters until it no longer requests
+ * review.
  */
 interface StoredRequest extends PendingRequest {
   dismissedAt: number | null;
@@ -509,10 +511,10 @@ export default async function plugin(bb: BbPluginApi) {
     const projects = await bb.sdk.projects.list();
     for (const request of stored) {
       const filters = outsideFilters(request, config);
-      if (filters.length > 0) {
+      if (request.dismissedAt !== null) {
+        lists.dismissed.push({ ...toPending(request), dismissedAt: request.dismissedAt, filters });
+      } else if (filters.length > 0) {
         lists.outside.push({ ...toPending(request), filters });
-      } else if (request.dismissedAt !== null) {
-        lists.dismissed.push({ ...toPending(request), dismissedAt: request.dismissedAt });
       } else if (typeof targetIn(projects, request.repo, config) !== "string") {
         // One with nowhere to start isn't listed: a check skips it and says why.
         lists.requests.push(toPending(request));
@@ -582,11 +584,16 @@ export default async function plugin(bb: BbPluginApi) {
   async function startListedRequest(key: string): Promise<string> {
     const config = await loadConfig();
     const request = getRequest(key);
-    // A dismissal keeps a request off Pending, not off Outside filters.
-    if (request === null || (request.dismissedAt !== null && outsideFilters(request, config).length === 0)) {
+    if (request === null) {
       throw new experimental_PluginRpcRefusal({ code: "not_found", message: "This review request is no longer pending" });
     }
     const label = `${request.repo}#${request.number}`;
+    if (request.dismissedAt !== null) {
+      throw new experimental_PluginRpcRefusal({
+        code: "conflict",
+        message: `${label} is dismissed; move it back before starting its review`,
+      });
+    }
     if (starting.has(key)) {
       throw new experimental_PluginRpcRefusal({ code: "conflict", message: `A review of ${label} is already starting` });
     }
@@ -642,19 +649,14 @@ export default async function plugin(bb: BbPluginApi) {
     await bb.storage.kv.set("failedStarts", failedStarts);
   }
 
-  /** Takes the request off Pending; checks skip it, automatic starts included, until it no longer requests review. */
-  async function dismissPendingRequest(key: string): Promise<StoredRequest> {
-    const config = await loadConfig();
-    // No await from here to the write, so a check or a start can't land in between.
+  /**
+   * Takes the request off Pending or Outside filters, whichever lists it; checks skip it, automatic starts included,
+   * until it no longer requests review, and a settings change leaves it dismissed.
+   */
+  function dismissRequest(key: string): StoredRequest {
     const request = getRequest(key);
     if (request === null || request.dismissedAt !== null) {
-      throw new experimental_PluginRpcRefusal({ code: "not_found", message: "This review request is no longer pending" });
-    }
-    if (outsideFilters(request, config).length > 0) {
-      throw new experimental_PluginRpcRefusal({
-        code: "invalid",
-        message: `${request.repo}#${request.number} is outside your filters, so it isn't pending; only a pending request can be dismissed`,
-      });
+      throw new experimental_PluginRpcRefusal({ code: "not_found", message: "This review request is no longer listed" });
     }
     putRequest({ ...request, dismissedAt: Date.now() });
     bb.rpc.experimental_invalidate([TAGS.pending]);
@@ -662,13 +664,16 @@ export default async function plugin(bb: BbPluginApi) {
     return request;
   }
 
-  function restoreDismissedRequest(key: string): void {
+  /** Lists a dismissed request again, under Pending or Outside filters as the filters say; returns which. */
+  async function restoreDismissedRequest(key: string): Promise<"Pending" | "Outside filters"> {
+    const config = await loadConfig();
     const request = getRequest(key);
     if (request === null) {
       throw new experimental_PluginRpcRefusal({ code: "not_found", message: "This review request no longer requests your review" });
     }
     putRequest({ ...request, dismissedAt: null });
     bb.rpc.experimental_invalidate([TAGS.pending]);
+    return outsideFilters(request, config).length > 0 ? "Outside filters" : "Pending";
   }
 
   let polling = false;
@@ -734,6 +739,11 @@ export default async function plugin(bb: BbPluginApi) {
           continue;
         }
         const previous = requestsBefore.get(key);
+        if (previous !== undefined && previous.dismissedAt !== null) {
+          keep(pr);
+          if (dryRun) lines.push(`${label} was dismissed.`);
+          continue;
+        }
         const filters = outsideFilters(pr, config);
         if (filters.length > 0) {
           // Listed for the user to start by hand; no check starts it.
@@ -748,11 +758,6 @@ export default async function plugin(bb: BbPluginApi) {
           if (keep(pr) && previous === undefined) {
             lines.push(`Listed ${label} under Outside filters (${pr.author}: ${pr.title}): ${reason}.`);
           }
-          continue;
-        }
-        if (previous !== undefined && previous.dismissedAt !== null) {
-          keep(pr);
-          if (dryRun) lines.push(`${label} was dismissed.`);
           continue;
         }
         const failedAt = failedStarts[key];
@@ -1183,12 +1188,12 @@ export default async function plugin(bb: BbPluginApi) {
     }),
     pending_list: () => listRequests(),
     pending_start: async ({ prKey: key }) => ({ threadId: await startListedRequest(key) }),
-    pending_dismiss: async ({ prKey: key }) => {
-      await dismissPendingRequest(key);
+    pending_dismiss: ({ prKey: key }) => {
+      dismissRequest(key);
       return { ok: true as const };
     },
-    pending_restore: ({ prKey: key }) => {
-      restoreDismissedRequest(key);
+    pending_restore: async ({ prKey: key }) => {
+      await restoreDismissedRequest(key);
       return { ok: true as const };
     },
     pending_files: async ({ prKey: key }) => {
@@ -1369,7 +1374,7 @@ export default async function plugin(bb: BbPluginApi) {
               throw new PluginCliError("Pass --dismissed or --outside, not both", { code: "invalid_arguments" });
             }
             const lists = await listRequests();
-            const requests: PendingRequest[] = options.dismissed
+            const requests: (PendingRequest & { filters?: RequestFilter[] })[] = options.dismissed
               ? lists.dismissed
               : options.outside
                 ? lists.outside
@@ -1383,12 +1388,10 @@ export default async function plugin(bb: BbPluginApi) {
                   : "No pending review requests";
               return { exitCode: 0, stdout: `${none}.\n` };
             }
-            const lines = options.outside
-              ? lists.outside.map(
-                  (request) =>
-                    `${request.repo}#${request.number}  ${request.author}  ${request.title}  (${outsideReason(request, request.filters)})`,
-                )
-              : requests.map((request) => `${request.repo}#${request.number}  ${request.author}  ${request.title}`);
+            const lines = requests.map((request) => {
+              const line = `${request.repo}#${request.number}  ${request.author}  ${request.title}`;
+              return request.filters?.length ? `${line}  (${outsideReason(request, request.filters)})` : line;
+            });
             return { exitCode: 0, stdout: `${lines.join("\n")}\n` };
           },
         }),
@@ -1410,18 +1413,23 @@ export default async function plugin(bb: BbPluginApi) {
           },
         }),
         dismiss: cliCommand({
-          summary: "Take a pending request off Pending until it no longer requests your review",
+          summary:
+            "Take a pending request, or one outside the filters, off its list until it no longer requests your review",
           positionals: [
-            { name: "pr", required: true, description: "The pull request as owner/name#number, from `bb pr-reviews pending`" },
+            {
+              name: "pr",
+              required: true,
+              description: "The pull request as owner/name#number, from `bb pr-reviews pending` or `bb pr-reviews pending --outside`",
+            },
           ],
           async run({ positionals }) {
             const { key, label } = parsePrArgument(positionals.pr);
-            await asCliError(() => dismissPendingRequest(key));
+            await asCliError(() => dismissRequest(key));
             return { exitCode: 0, stdout: `Dismissed the review request of ${label}.\n` };
           },
         }),
         restore: cliCommand({
-          summary: "Put a dismissed request back under Pending",
+          summary: "Put a dismissed request back under Pending, or under Outside filters if it is outside them",
           positionals: [
             {
               name: "pr",
@@ -1431,8 +1439,8 @@ export default async function plugin(bb: BbPluginApi) {
           ],
           async run({ positionals }) {
             const { key, label } = parsePrArgument(positionals.pr);
-            await asCliError(() => restoreDismissedRequest(key));
-            return { exitCode: 0, stdout: `Put the review request of ${label} back under Pending.\n` };
+            const list = await asCliError(() => restoreDismissedRequest(key));
+            return { exitCode: 0, stdout: `Put the review request of ${label} back under ${list}.\n` };
           },
         }),
         delete: cliCommand({

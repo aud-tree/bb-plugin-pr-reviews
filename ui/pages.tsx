@@ -335,7 +335,12 @@ function OutsideList() {
       description="These request your review but fall outside Authors or Repositories. Checks never start them; start one here if you want it reviewed."
       requests={data?.outside ?? []}
       detail={(request) => outsideReason(request, request.filters)}
-      actions={(request) => <StartButton request={request} />}
+      actions={(request) => (
+        <>
+          <DismissButton request={request} />
+          <StartButton request={request} />
+        </>
+      )}
     />
   );
 }

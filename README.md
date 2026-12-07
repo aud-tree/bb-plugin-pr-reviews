@@ -48,21 +48,23 @@ bb plugin install .        # once; then `bb plugin dev` rebuilds and reloads on 
 - The search covers every repository. A request outside the Authors or
   Repositories filter is listed under **Outside filters** instead (`bb
   pr-reviews pending --outside`). No check or setting ever starts it; its Start
-  button (or `bb pr-reviews start`) does, the same way as for a pending one. It
-  can't be dismissed, and it doesn't count toward the nav badge.
+  button (or `bb pr-reviews start`) does, the same way as for a pending one,
+  and its Dismiss button hides it the same way too. It doesn't count toward
+  the nav badge.
 - Every request without a review thread is stored whatever the filters, and
   each read sorts it into Pending, Dismissed or Outside filters by the filters
   as they stand. Saving settings therefore moves requests between the lists at
   once, without a check. With `autoStart` on outside quiet hours, saving also
   starts every listed request the filters now take in (not dismissed ones), as
-  the next check would. A dismissal survives a spell outside the filters. A
-  request that already has a review thread is a review, not a request, so a
-  filter change leaves it alone.
-- Dismissing a pending request (the page's Dismiss button, or
-  `bb pr-reviews dismiss`) keeps it out of Pending and out of automatic starts
-  until it no longer requests review. Undo, or the sidebar's "Show dismissed"
-  list and the request's "Move back to Pending" button (or
-  `bb pr-reviews restore`), puts it back. The first check after its PR is
+  the next check would. A dismissed request stays dismissed whatever the
+  filters. A request that already has a review thread is a review, not a
+  request, so a filter change leaves it alone.
+- Dismissing a request under Pending or Outside filters (the page's Dismiss
+  button, or `bb pr-reviews dismiss`) keeps it off both lists and out of
+  automatic starts until it no longer requests review. Undo, or the sidebar's
+  "Show dismissed" list and the request's "Move back to Pending" or "Move back
+  to Outside filters" button (or `bb pr-reviews restore`), lists it again
+  wherever the filters put it. The first check after its PR is
   merged or closed or stops requesting review forgets it; a request that comes
   back after that is listed again.
 - A PR is skipped while it has an unarchived review thread. Archiving the

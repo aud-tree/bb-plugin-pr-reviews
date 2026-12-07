@@ -68,13 +68,17 @@ export const pendingRequestSchema = prSchema.extend({
 });
 export type PendingRequest = z.infer<typeof pendingRequestSchema>;
 
-/** A request the user took off Pending; it is forgotten once it no longer requests review. */
-export const dismissedRequestSchema = pendingRequestSchema.extend({ dismissedAt: z.number() });
+/** A request the user took off Pending or Outside filters; it is forgotten once it no longer requests review. */
+export const dismissedRequestSchema = pendingRequestSchema.extend({
+  dismissedAt: z.number(),
+  /** The filters it falls outside of, so where restoring it lists it: Outside filters, or Pending when empty. */
+  filters: z.array(z.enum(REQUEST_FILTERS)),
+});
 export type DismissedRequest = z.infer<typeof dismissedRequestSchema>;
 
 /**
- * A request outside the Authors or Repositories filter. It is listed so the user can start it by hand; no check
- * starts it, and it counts toward no badge.
+ * A request outside the Authors or Repositories filter. It is listed so the user can start or dismiss it by hand; no
+ * check starts it, and it counts toward no badge.
  */
 export const outsideRequestSchema = pendingRequestSchema.extend({
   filters: z.array(z.enum(REQUEST_FILTERS)).min(1),
@@ -149,12 +153,12 @@ export const rpcContract = defineRpcContract({
     input: prKeyInput,
     output: z.object({ threadId: z.string() }),
   },
-  /** Takes the request off Pending until it no longer requests review; checks don't start it in the meantime. */
+  /** Takes the request off Pending or Outside filters until it no longer requests review; nothing starts it meanwhile. */
   pending_dismiss: {
     input: prKeyInput,
     output: ok,
   },
-  /** Lists a dismissed request under Pending again. */
+  /** Lists a dismissed request again, under Pending or Outside filters as the filters say. */
   pending_restore: {
     input: prKeyInput,
     output: ok,
