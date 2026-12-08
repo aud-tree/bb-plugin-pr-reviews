@@ -52,6 +52,12 @@ bb plugin install .        # once; then `bb plugin dev` rebuilds and reloads on 
   button (or `bb pr-reviews start`) does, the same way as for a pending one,
   and its Dismiss button hides it the same way too. It doesn't count toward
   the nav badge.
+- The Repositories filter is the `repos` entries with `inFilter` on; with none
+  on, every repository passes it. An entry with `inFilter` off only carries
+  overrides (bb project, worktree script, prompt, model and effort), which
+  apply whenever one of its requests starts, including by hand from Outside
+  filters. Entries saved before `inFilter` existed are in the filter, and the
+  settings form adds new ones with it on.
 - Every request without a review thread is stored whatever the filters, and
   each read sorts it into Pending, Dismissed or Outside filters by the filters
   as they stand. Saving settings therefore moves requests between the lists at

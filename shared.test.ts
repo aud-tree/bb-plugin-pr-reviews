@@ -55,7 +55,14 @@ describe("quietReason", () => {
 });
 
 describe("outsideFilters", () => {
-  const entry = (repo: string) => ({ repo, projectId: null, worktreeScript: null, prompt: null, execution: null });
+  const entry = (repo: string, inFilter = true) => ({
+    repo,
+    inFilter,
+    projectId: null,
+    worktreeScript: null,
+    prompt: null,
+    execution: null,
+  });
   const pr = { repo: "Intellum/Exceed", author: "Octocat" };
   it("treats an empty filter as matching anything", () => {
     assert.deepEqual(outsideFilters(pr, { authors: [], repos: [] }), []);
@@ -66,8 +73,20 @@ describe("outsideFilters", () => {
   it("names each filter the request falls outside of, and why", () => {
     const filters = outsideFilters(pr, { authors: ["hubot"], repos: [entry("intellum/uikit")] });
     assert.deepEqual(filters, ["authors", "repos"]);
-    assert.equal(outsideReason(pr, filters), "Octocat is not in Authors and Intellum/Exceed is not in Repositories");
-    assert.equal(outsideReason(pr, ["repos"]), "Intellum/Exceed is not in Repositories");
+    assert.equal(
+      outsideReason(pr, filters),
+      "Octocat is not in Authors and Intellum/Exceed is not in the Repositories filter",
+    );
+    assert.equal(outsideReason(pr, ["repos"]), "Intellum/Exceed is not in the Repositories filter");
+  });
+  it("leaves entries outside the filter out of it, so they only carry overrides", () => {
+    // Listed but not in the filter: it lets nothing through, and doesn't narrow an otherwise empty filter.
+    assert.deepEqual(outsideFilters(pr, { authors: [], repos: [entry("intellum/exceed", false)] }), []);
+    assert.deepEqual(outsideFilters(pr, { authors: [], repos: [entry("intellum/uikit", false)] }), []);
+    assert.deepEqual(
+      outsideFilters(pr, { authors: [], repos: [entry("intellum/uikit"), entry("intellum/exceed", false)] }),
+      ["repos"],
+    );
   });
 });
 
@@ -76,6 +95,11 @@ describe("configSchema", () => {
     assert.ok(configSchema.safeParse(DEFAULT_CONFIG).success);
     const bad = { ...DEFAULT_CONFIG, quietHours: { enabled: true, start: "09:00", end: "09:00" } };
     assert.equal(configSchema.safeParse(bad).success, false);
+  });
+  it("puts a repository saved before In filter existed in the filter", () => {
+    const saved = { repo: "intellum/exceed", projectId: null, worktreeScript: null, prompt: null, execution: null };
+    const parsed = configSchema.parse({ ...DEFAULT_CONFIG, repos: [saved] });
+    assert.equal(parsed.repos[0].inFilter, true);
   });
 });
 

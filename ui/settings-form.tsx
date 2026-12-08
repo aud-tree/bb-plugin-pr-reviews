@@ -106,6 +106,11 @@ function RepoRow({
             {overrides === 0 ? "global settings" : `${overrides} override${overrides === 1 ? "" : "s"}`}
           </span>
         </button>
+        <Toggle
+          checked={entry.inFilter}
+          onChange={(inFilter) => onChange({ ...entry, inFilter })}
+          label={<span className="text-xs">In filter</span>}
+        />
         <Button variant="ghost" size="icon" className="size-7" aria-label={`Remove ${entry.repo}`} onClick={onRemove}>
           <Icon name="X" className="size-3.5" />
         </Button>
@@ -228,7 +233,9 @@ export function SettingsForm() {
   const addRepo = () => {
     const repo = newRepo.trim().replace(/^https:\/\/github\.com\//u, "").replace(/\/$/u, "");
     if (!REPO_PATTERN.test(repo) || draft.repos.some((entry) => entry.repo.toLowerCase() === repo.toLowerCase())) return;
-    set({ repos: [...draft.repos, { repo, projectId: null, worktreeScript: null, prompt: null, execution: null }] });
+    set({
+      repos: [...draft.repos, { repo, inFilter: true, projectId: null, worktreeScript: null, prompt: null, execution: null }],
+    });
     setNewRepo("");
   };
 
@@ -268,7 +275,7 @@ export function SettingsForm() {
 
       <Section
         title="Repositories"
-        description="Only pull requests in these repositories start or wait under Pending; the rest are listed under Outside filters. Leave the list empty to review any repository. Each one needs a bb project for its checkout, matched by git remote unless you pick one."
+        description="Only pull requests in the repositories marked In filter start or wait under Pending; the rest are listed under Outside filters. With none marked, any repository passes. Clear In filter to give a repository overrides without filtering by it; they apply when you start one of its requests from Outside filters. Each repository needs a bb project for its checkout, matched by git remote unless you pick one."
       >
         {draft.repos.length > 0 ? (
           <ul className="space-y-1.5">
@@ -283,8 +290,9 @@ export function SettingsForm() {
               />
             ))}
           </ul>
-        ) : (
-          <p className="text-xs text-muted-foreground">Watching every repository.</p>
+        ) : null}
+        {draft.repos.some((entry) => entry.inFilter) ? null : (
+          <p className="text-xs text-muted-foreground">No repository is in the filter, so every repository passes it.</p>
         )}
         <form
           className="flex gap-2"

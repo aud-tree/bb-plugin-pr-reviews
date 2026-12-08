@@ -10,7 +10,8 @@ Review the pull requests that ask for your review without leaving bb.
   filed under a **PR Reviews** thread section. Turn off **Start reviews
   automatically** and new requests wait under **Pending** instead, each with
   its PR's diff and buttons to start the review or dismiss the request.
-  Prompt, model and effort are set globally or per repository.
+  Prompt, model and effort are set globally or per repository, including
+  for repositories outside your filter.
 - Requests from other authors or repositories listed under **Outside
   filters**, so you know about them. They never start on their own, and they
   add nothing to the nav badge, but each has the same Start and Dismiss

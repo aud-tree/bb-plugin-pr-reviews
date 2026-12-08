@@ -26,9 +26,14 @@ export const executionSchema = z.object({
 });
 export type Execution = z.infer<typeof executionSchema>;
 
-/** Each override is null to inherit the global value. */
+/** A repository's settings. Each override is null to inherit the global value. */
 export const repoEntrySchema = z.object({
   repo: repoSchema,
+  /**
+   * Whether the repository is in the Repositories filter. False keeps only its overrides, which still apply when one
+   * of its requests starts by hand from Outside filters. Entries saved before this setting existed are in the filter.
+   */
+  inFilter: z.boolean().default(true),
   /** The bb project whose checkout the worktrees come from; null matches a project by its git remote. */
   projectId: z.string().nullable(),
   /** "" means a plain `git worktree`. */
@@ -43,7 +48,7 @@ export const configSchema = z.object({
   autoStart: z.boolean(),
   /** GitHub logins, lowercase; empty means any author. */
   authors: z.array(z.string().trim().min(1)),
-  /** Empty means any repository, with the global settings. */
+  /** Per-repository settings. With no entry in the filter, any repository's requests pass it. */
   repos: z.array(repoEntrySchema),
   includeTeamRequests: z.boolean(),
   quietHours: z
@@ -170,7 +175,9 @@ export function outsideFilters(
   if (config.authors.length > 0 && !config.authors.some((login) => login.toLowerCase() === author)) {
     filters.push("authors");
   }
-  if (config.repos.length > 0 && !config.repos.some((entry) => entry.repo.toLowerCase() === repo)) {
+  // An entry outside the filter only carries overrides, so it neither narrows the filter nor lets a request through.
+  const filtered = config.repos.filter((entry) => entry.inFilter);
+  if (filtered.length > 0 && !filtered.some((entry) => entry.repo.toLowerCase() === repo)) {
     filters.push("repos");
   }
   return filters;
@@ -179,7 +186,9 @@ export function outsideFilters(
 /** Why the pull request is outside the filters, e.g. "octocat is not in Authors". */
 export function outsideReason(pr: Pick<PullRequest, "repo" | "author">, filters: readonly RequestFilter[]): string {
   return filters
-    .map((filter) => (filter === "authors" ? `${pr.author} is not in Authors` : `${pr.repo} is not in Repositories`))
+    .map((filter) =>
+      filter === "authors" ? `${pr.author} is not in Authors` : `${pr.repo} is not in the Repositories filter`,
+    )
     .join(" and ");
 }
 

@@ -374,8 +374,8 @@ describe("pending review requests", () => {
       assert.deepEqual(report.lines, [
         "Started a review of intellum/exceed#1 in thread thr_1.",
         "Listed intellum/exceed#2 under Outside filters (stranger: PR 2): stranger is not in Authors.",
-        "Listed intellum/uikit#3 under Outside filters (someone: PR 3): intellum/uikit is not in Repositories.",
-        "Listed intellum/uikit#4 under Outside filters (stranger: PR 4): stranger is not in Authors and intellum/uikit is not in Repositories.",
+        "Listed intellum/uikit#3 under Outside filters (someone: PR 3): intellum/uikit is not in the Repositories filter.",
+        "Listed intellum/uikit#4 under Outside filters (stranger: PR 4): stranger is not in Authors and intellum/uikit is not in the Repositories filter.",
       ]);
       // The search leaves out Repositories, so requests in other repositories turn up.
       assert.deepEqual(searchInputs(), [{ includeTeamRequests: false }]);
@@ -392,6 +392,33 @@ describe("pending review requests", () => {
       requested = [request(1, "someone"), request(2, "stranger")];
       await check();
       assert.deepEqual(await lists(), { pending: [], dismissed: [], outside: { "intellum/exceed#2": ["authors"] } });
+    });
+
+    it("applies the overrides of a repository that isn't in the filter, which doesn't narrow the filter either", async () => {
+      const execution = { providerId: "codex", model: "gpt-5", reasoningLevel: "high" };
+      const overridesOnly = { ...exceed, inFilter: false, prompt: "/review {repo}#{number}", execution };
+      await setConfig({ autoStart: true, repos: [uikit, overridesOnly] });
+      requested = [request(1, "someone"), request(2, "someone")];
+
+      assert.deepEqual((await check()).lines, [
+        "Listed intellum/exceed#1 under Outside filters (someone: PR 1): intellum/exceed is not in the Repositories filter.",
+        "Listed intellum/exceed#2 under Outside filters (someone: PR 2): intellum/exceed is not in the Repositories filter.",
+      ]);
+      assert.deepEqual(spawnCalls(), []);
+
+      // Started by hand from Outside filters, it gets its repository's overrides.
+      await fake.harness.callRpc("pending_start", { prKey: "intellum/exceed#1" });
+      // With uikit gone, no entry is in the filter, so it lets every repository through and the other request starts.
+      await saveConfig({ repos: [overridesOnly] });
+      const spawned = spawnCalls().map((call) => {
+        const { prompt, providerId, model, reasoningLevel } = call as Record<string, unknown>;
+        return { prompt, providerId, model, reasoningLevel };
+      });
+      assert.deepEqual(spawned, [
+        { prompt: "/review intellum/exceed#1", ...execution },
+        { prompt: "/review intellum/exceed#2", ...execution },
+      ]);
+      assert.deepEqual(await lists(), { pending: [], dismissed: [], outside: {} });
     });
 
     it("starts one on request from the page or the CLI", async () => {
